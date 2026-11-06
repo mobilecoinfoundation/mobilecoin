@@ -42,16 +42,13 @@ pub fn setup_default_tracer_with_tags(
 
     let local_hostname = hostname::get().map_err(Error::GetHostname)?;
 
-    let mut tags = vec![
-        KeyValue::new("service.name", service_name.to_owned()),
-        KeyValue::new(
-            "hostname",
-            local_hostname
-                .to_str()
-                .ok_or(Error::HostnameToString)?
-                .to_owned(),
-        ),
-    ];
+    let mut tags = vec![KeyValue::new(
+        "hostname",
+        local_hostname
+            .to_str()
+            .ok_or(Error::HostnameToString)?
+            .to_owned(),
+    )];
     for (key, value) in extra_tags.iter() {
         tags.push(KeyValue::new(*key, value.clone()));
     }

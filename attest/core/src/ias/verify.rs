@@ -144,7 +144,7 @@ impl VerificationReportData {
         expected_pse_manifest_hash: Option<&[u8]>,
     ) -> Result<(), VerifyError> {
         // Dumbest. Possible. Timeline.
-        if (expected_version - self.version).abs() > f64::EPSILON {
+        if f64::abs(expected_version - self.version) > f64::EPSILON {
             return Err(VerifyError::VersionMismatch(expected_version, self.version));
         }
 

@@ -93,10 +93,10 @@ pub fn versioned_tracer(
 ) -> BoxedTracer {
     let mut builder = InstrumentationScope::builder(name);
     if let Some(version) = version {
-        builder = builder.with_version(version);
+        scope = scope.with_version(version);
     }
     if let Some(schema_url) = schema_url {
-        builder = builder.with_schema_url(schema_url);
+        scope = scope.with_schema_url(schema_url);
     }
     opentelemetry::global::tracer_with_scope(builder.build())
 }
