@@ -227,7 +227,7 @@ criterion = "0.8"
 crossbeam-channel = "0.5"
 ctr = "0.10"
 ctrlc = "3"
-curve25519-dalek = { version = "5", default-features = false, features = ["precomputed-tables"] }
+curve25519-dalek = { version = "5", default-features = false }
 der = { version = "0.8", default-features = false }
 diesel = "2"
 diesel-derive-enum = "2"
