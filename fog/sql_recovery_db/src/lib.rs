@@ -1618,7 +1618,7 @@ mod tests {
     use mc_fog_report_types::AttestationEvidence;
     use mc_fog_test_infra::db_tests::{random_block, random_kex_rng_pubkey};
     use mc_util_from_random::FromRandom;
-    use rand::{rngs::StdRng, thread_rng, SeedableRng};
+    use rand::{rng, rngs::StdRng, SeedableRng};
 
     #[test_with_logger]
     fn test_new_ingest_invocation(logger: Logger) {
@@ -3603,7 +3603,7 @@ mod tests {
         let db_test_context = test_utils::SqlRecoveryDbTestContext::new(logger);
         let db = db_test_context.get_db_instance();
 
-        let mut rng = thread_rng();
+        let mut rng = rng();
         let ingress_key = CompressedRistrettoPublic::from(RistrettoPublic::from_random(&mut rng));
         db.new_ingress_key(&ingress_key, 0).unwrap();
 
@@ -3620,7 +3620,9 @@ mod tests {
         // expiration.
         let expiration_buffer = Duration::from_secs(1).as_secs() as i64;
         let expiration_timestamp: i64 = Utc::now().timestamp() + expiration_buffer;
-        let expiration = NaiveDateTime::from_timestamp_opt(expiration_timestamp, 0).unwrap();
+        let expiration = chrono::DateTime::from_timestamp(expiration_timestamp, 0)
+            .unwrap()
+            .naive_utc();
 
         let result = db.get_expired_invocations(expiration);
 
@@ -3638,7 +3640,7 @@ mod tests {
         let db_test_context = test_utils::SqlRecoveryDbTestContext::new(logger);
         let db = db_test_context.get_db_instance();
 
-        let mut rng = thread_rng();
+        let mut rng = rng();
         let ingress_key = CompressedRistrettoPublic::from(RistrettoPublic::from_random(&mut rng));
         db.new_ingress_key(&ingress_key, 0).unwrap();
 
@@ -3651,7 +3653,9 @@ mod tests {
         // expiration.
         let expiration_buffer = Duration::from_secs(1).as_secs() as i64;
         let expiration_timestamp: i64 = Utc::now().timestamp() + expiration_buffer;
-        let expiration = NaiveDateTime::from_timestamp_opt(expiration_timestamp, 0).unwrap();
+        let expiration = chrono::DateTime::from_timestamp(expiration_timestamp, 0)
+            .unwrap()
+            .naive_utc();
 
         // Sleep to ensure that this second ingest invocation is not expired.
         std::thread::sleep(Duration::from_secs(2));

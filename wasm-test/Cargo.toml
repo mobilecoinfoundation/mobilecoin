@@ -18,9 +18,8 @@ mc-crypto-keys = { workspace = true }
 mc-transaction-builder = { workspace = true }
 mc-transaction-core = { workspace = true }
 
-# These are required since they enable feature flags needed for wasm builds
-getrandom = { workspace = true, features = ["js"] }
-rand = { workspace = true, features = ["getrandom"] }
+# Select the JavaScript backend for the workspace's current getrandom version.
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 # Used for very basic testing
 wasm-bindgen = { workspace = true }

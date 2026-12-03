@@ -22,7 +22,7 @@ use alloc::{
     vec::Vec,
 };
 use base64::Engine;
-use core::{fmt::Debug, intrinsics::fabsf64, str};
+use core::{fmt::Debug, str};
 use mc_util_encodings::{Error as EncodingError, FromBase64, FromHex, ToBase64};
 use serde::{Deserialize, Serialize};
 
@@ -144,7 +144,7 @@ impl VerificationReportData {
         expected_pse_manifest_hash: Option<&[u8]>,
     ) -> Result<(), VerifyError> {
         // Dumbest. Possible. Timeline.
-        if unsafe { fabsf64(expected_version - self.version) } > f64::EPSILON {
+        if (expected_version - self.version).abs() > f64::EPSILON {
             return Err(VerifyError::VersionMismatch(expected_version, self.version));
         }
 
@@ -471,12 +471,12 @@ mod test {
 
         data.timestamp = "invalid".to_string();
 
-        assert_eq!(
-            data.parse_timestamp(),
-            Err(VerifyError::TimestampParse(
-                "invalid".into(),
-                "input contains invalid characters".into()
-            ))
-        );
+        match data.parse_timestamp() {
+            Err(VerifyError::TimestampParse(timestamp, reason)) => {
+                assert_eq!(timestamp, "invalid");
+                assert!(!reason.is_empty());
+            }
+            result => panic!("unexpected timestamp parse result: {result:?}"),
+        }
     }
 }

@@ -22,7 +22,7 @@ use mc_transaction_core::{
 };
 use mc_transaction_extra::{SignedContingentInput, TxOutConfirmationNumber};
 use mc_util_from_random::FromRandom;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 
 /// Helper utility for creating signed contingent inputs with required outputs,
 /// and attaching fog hint and memos as appropriate.
@@ -148,7 +148,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     /// * `amount` - The amount of this output
     /// * `recipient` - The recipient's public address
     /// * `rng` - RNG used to generate blinding for commitment
-    pub fn add_required_output<RNG: CryptoRng + RngCore>(
+    pub fn add_required_output<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         recipient: &PublicAddress,
@@ -197,7 +197,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     ///   change output. These can both be obtained from an account key, but
     ///   this API does not require the account key.
     /// * `rng` - RNG used to generate blinding for commitment
-    pub fn add_required_change_output<RNG: CryptoRng + RngCore>(
+    pub fn add_required_change_output<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         change_destination: &ReservedSubaddresses,
@@ -240,7 +240,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     /// * `fog_hint_address` - The public address used to create the fog hint
     /// * `memo_fn` - The memo function to use (see TxOut::new_with_memo)
     /// * `rng` - RNG used to generate blinding for commitment
-    fn add_required_output_with_fog_hint_address<RNG: CryptoRng + RngCore>(
+    fn add_required_output_with_fog_hint_address<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         recipient: &PublicAddress,
@@ -306,7 +306,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     /// * `amount` - The amount of this output
     /// * `recipient` - The recipient's public address
     /// * `rng` - RNG used to generate blinding for commitment
-    pub fn add_partial_fill_output<RNG: CryptoRng + RngCore>(
+    pub fn add_partial_fill_output<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         recipient: &PublicAddress,
@@ -354,7 +354,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     ///   change output. These can both be obtained from an account key, but
     ///   this API does not require the account key.
     /// * `rng` - RNG used to generate blinding for commitment
-    pub fn add_partial_fill_change_output<RNG: CryptoRng + RngCore>(
+    pub fn add_partial_fill_change_output<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         change_destination: &ReservedSubaddresses,
@@ -396,7 +396,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     /// * `fog_hint_address` - The public address used to create the fog hint
     /// * `memo_fn` - The memo function to use (see TxOut::new_with_memo)
     /// * `rng` - RNG used to generate blinding for commitment
-    fn make_partial_fill_output_with_fog_hint_address<RNG: CryptoRng + RngCore>(
+    fn make_partial_fill_output_with_fog_hint_address<RNG: CryptoRng>(
         &mut self,
         amount: Amount,
         recipient: &PublicAddress,
@@ -453,7 +453,7 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
     }
 
     /// Consume the builder and return the transaction.
-    pub fn build<RNG: CryptoRng + RngCore>(
+    pub fn build<RNG: CryptoRng>(
         mut self,
         ring_signer: &impl RingSigner,
         rng: &mut RNG,
@@ -475,13 +475,13 @@ impl<FPR: FogPubkeyResolver> SignedContingentInputBuilder<FPR> {
         }
 
         self.required_outputs_and_secrets
-            .sort_by(|(a, _), (b, _)| a.public_key.cmp(&b.public_key));
+            .sort_by_key(|(tx_out, _)| tx_out.public_key);
 
         let (outputs, output_secrets): (Vec<TxOut>, Vec<_>) =
             self.required_outputs_and_secrets.drain(..).unzip();
 
         self.partial_fill_outputs
-            .sort_by(|a, b| a.tx_out.public_key.cmp(&b.tx_out.public_key));
+            .sort_by_key(|item| item.tx_out.public_key);
 
         let input_rules = InputRules {
             required_outputs: outputs,

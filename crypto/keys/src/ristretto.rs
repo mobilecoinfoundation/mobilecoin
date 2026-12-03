@@ -16,7 +16,7 @@ use curve25519_dalek::{
     ristretto::{CompressedRistretto, RistrettoPoint},
     scalar::Scalar,
 };
-use digest::generic_array::typenum::{U32, U64};
+use digest::typenum::{U32, U64};
 use hex_fmt::HexFmt;
 use mc_crypto_digestible::{Digestible, MerlinTranscript};
 use mc_crypto_digestible_signature::{DigestibleSigner, DigestibleVerifier};
@@ -25,9 +25,9 @@ use mc_util_repr_bytes::{
     derive_core_cmp_from_as_ref, derive_debug_and_display_hex_from_as_ref,
     derive_repr_bytes_from_as_ref_and_try_from, derive_try_from_slice_from_repr_bytes, ReprBytes,
 };
-use rand_core::{CryptoRng, RngCore, SeedableRng};
+use rand_core::{CryptoRng, SeedableRng};
 use rand_hc::Hc128Rng;
-use schnorrkel_og::{
+use schnorrkel::{
     context::attach_rng, PublicKey as SchnorrkelPublic, SecretKey as SchnorrkelPrivate,
     Signature as SchnorrkelSignature, SignatureError as SchnorrkelError, SIGNATURE_LENGTH,
 };
@@ -132,9 +132,7 @@ impl RistrettoPrivate {
         let keypair = secret_key.to_keypair();
 
         // SigningContext provides domain separation for signature
-        let mut t = MerlinTranscript::new(b"SigningContext");
-        t.append_message(b"", context);
-        t.append_message(b"sign-bytes", message);
+        let t = schnorrkel::signing_context(context).bytes(message);
         // NOTE: This signature is deterministic due to using the above nonce as the rng
         // seed
         let csprng = Hc128Rng::from_seed(nonce);
@@ -189,7 +187,7 @@ impl<T: Digestible> DigestibleSigner<RistrettoSignature, T> for RistrettoPrivate
 }
 
 impl FromRandom for RistrettoPrivate {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> RistrettoPrivate {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> RistrettoPrivate {
         Self(Scalar::random(csprng))
     }
 }
@@ -250,7 +248,7 @@ impl KexEphemeralPrivate for RistrettoEphemeralPrivate {
 }
 
 impl FromRandom for RistrettoEphemeralPrivate {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> Self {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> Self {
         Self(Scalar::random(csprng))
     }
 }
@@ -277,7 +275,7 @@ impl AsRef<RistrettoPoint> for RistrettoPublic {
 }
 
 impl FromRandom for RistrettoPublic {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> RistrettoPublic {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> RistrettoPublic {
         Self(RistrettoPoint::random(csprng))
     }
 }
@@ -341,7 +339,7 @@ impl RistrettoPublic {
         message: &[u8],
         signature: &RistrettoSignature,
     ) -> Result<(), SchnorrkelError> {
-        let ctx = schnorrkel_og::signing_context(context);
+        let ctx = schnorrkel::signing_context(context);
         let pubkey = SchnorrkelPublic::from_point(*self.as_ref());
         pubkey.verify(ctx.bytes(message), &signature.try_into()?)
     }
@@ -550,7 +548,7 @@ impl From<CompressedRistretto> for CompressedRistrettoPublic {
 }
 
 impl FromRandom for CompressedRistrettoPublic {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> CompressedRistrettoPublic {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> CompressedRistrettoPublic {
         Self::from(RistrettoPoint::random(csprng))
     }
 }

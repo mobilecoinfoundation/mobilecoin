@@ -88,7 +88,7 @@ mod commitment_tests {
     };
     use curve25519_dalek::ristretto::RistrettoPoint;
     use mc_util_test_helper::run_with_several_seeds;
-    use rand_core::RngCore;
+    use rand_core::Rng;
 
     #[test]
     // Commitment::new should create the correct RistrettoPoint.

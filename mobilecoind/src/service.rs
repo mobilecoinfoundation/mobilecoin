@@ -16,7 +16,6 @@ use crate::{
     utxo_store::{UnspentTxOut, UtxoId},
 };
 use api::fog_ledger::{TxOutResult, TxOutResultCode};
-use bip39::{Language, Mnemonic, MnemonicType};
 use grpcio::{EnvBuilder, RpcContext, RpcStatus, RpcStatusCode, ServerBuilder, UnarySink};
 use mc_account_keys::{
     burn_address, AccountKey, PublicAddress, RootIdentity, ShortAddressHash,
@@ -29,7 +28,7 @@ use mc_common::{
     HashMap,
 };
 use mc_connection::{BlockInfo, BlockchainConnection, UserTxConnection};
-use mc_core::slip10::Slip10KeyGenerator;
+use mc_core::slip10::{Count, Mnemonic, Slip10KeyGenerator};
 use mc_crypto_keys::{CompressedRistrettoPublic, RistrettoPrivate, RistrettoPublic};
 use mc_fog_report_validation::FogPubkeyResolver;
 use mc_ledger_db::{Error as LedgerError, Ledger, LedgerDB};
@@ -399,7 +398,7 @@ impl<T: BlockchainConnection + UserTxConnection + 'static, FPR: FogPubkeyResolve
         &mut self,
         _request: (),
     ) -> Result<api::GenerateRootEntropyResponse, RpcStatus> {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let root_id = RootIdentity::from_random(&mut rng);
         Ok(api::GenerateRootEntropyResponse {
             root_entropy: root_id.root_entropy.as_ref().to_vec(),
@@ -410,7 +409,7 @@ impl<T: BlockchainConnection + UserTxConnection + 'static, FPR: FogPubkeyResolve
         &mut self,
         _request: (),
     ) -> Result<api::GenerateMnemonicResponse, RpcStatus> {
-        let mnemonic = Mnemonic::new(MnemonicType::Words24, Language::English);
+        let mnemonic = Mnemonic::generate(Count::Words24);
 
         Ok(api::GenerateMnemonicResponse {
             mnemonic: mnemonic.phrase().to_string(),
@@ -446,7 +445,7 @@ impl<T: BlockchainConnection + UserTxConnection + 'static, FPR: FogPubkeyResolve
         &mut self,
         request: api::GetAccountKeyFromMnemonicRequest,
     ) -> Result<api::GetAccountKeyResponse, RpcStatus> {
-        let mnemonic = Mnemonic::from_phrase(&request.mnemonic, Language::English)
+        let mnemonic = Mnemonic::from_phrase(request.mnemonic.as_str())
             .map_err(|err| rpc_invalid_arg_error("mnemonic", err, &self.logger))?;
         let key = mnemonic.derive_slip10_key(request.account_index);
         let account_key = AccountKey::from(key);
@@ -716,11 +715,8 @@ impl<T: BlockchainConnection + UserTxConnection + 'static, FPR: FogPubkeyResolve
 
         // Use bip39 or root entropy to construct AccountKey.
         let account_key = if !transfer_payload.bip39_entropy.is_empty() {
-            let mnemonic = Mnemonic::from_entropy(
-                transfer_payload.bip39_entropy.as_slice(),
-                Language::English,
-            )
-            .map_err(|err| rpc_internal_error("Mnemonic.from_entropy", err, &self.logger))?;
+            let mnemonic = Mnemonic::from_entropy(transfer_payload.bip39_entropy.as_slice())
+                .map_err(|err| rpc_internal_error("Mnemonic.from_entropy", err, &self.logger))?;
             let key = mnemonic.derive_slip10_key(0);
             AccountKey::from(key)
         } else {
@@ -798,7 +794,7 @@ impl<T: BlockchainConnection + UserTxConnection + 'static, FPR: FogPubkeyResolve
         // If we were provided with bip39 entropy, ensure it can be converted into a
         // mnemonic.
         if !request.bip39_entropy.is_empty()
-            && Mnemonic::from_entropy(request.bip39_entropy.as_slice(), Language::English).is_err()
+            && Mnemonic::from_entropy(request.bip39_entropy.as_slice()).is_err()
         {
             return Err(RpcStatus::with_message(
                 RpcStatusCode::INVALID_ARGUMENT,
@@ -2800,7 +2796,7 @@ mod test {
     use mc_fog_report_validation::{FullyValidatedFogPubkey, MockFogPubkeyResolver};
     use mc_ledger_db::test_utils::add_txos_and_key_images_to_ledger;
     use mc_mobilecoind_api::{decoded_memo, transaction_memo_rth};
-    use mc_rand::RngCore;
+    use mc_rand::Rng;
     use mc_transaction_builder::{MemoBuilder, RTHMemoBuilder};
     use mc_transaction_core::{
         constants::{MAX_INPUTS, RING_SIZE},
@@ -2815,7 +2811,7 @@ mod test {
     use mc_util_repr_bytes::{typenum::U32, GenericArray, ReprBytes};
     use mc_util_uri::FogUri;
     use rand::{rngs::StdRng, SeedableRng};
-    use std::{assert_matches::assert_matches, str::FromStr};
+    use std::{assert_matches, slice, str::FromStr};
 
     const BLOCK_VERSION: BlockVersion = BlockVersion::MAX;
 
@@ -3061,7 +3057,7 @@ mod test {
         add_block_to_ledger(
             &mut ledger_db,
             BLOCK_VERSION,
-            &vec![
+            &[
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
@@ -3216,7 +3212,7 @@ mod test {
         add_block_to_ledger(
             &mut ledger_db,
             BLOCK_VERSION,
-            &vec![
+            &[
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
@@ -3232,7 +3228,7 @@ mod test {
         add_block_to_ledger(
             &mut ledger_db,
             BLOCK_VERSION,
-            &vec![
+            &[
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
                 AccountKey::random(&mut rng).default_subaddress(),
@@ -3348,12 +3344,12 @@ mod test {
 
         // call get entropy
         let response = client.generate_mnemonic(&()).unwrap();
-        let mnemonic_str = &response.mnemonic;
+        let mnemonic_str = response.mnemonic.as_str();
         assert_ne!(mnemonic_str, "");
 
         // Should be a valid mnemonic.
-        let mnemonic =
-            Mnemonic::from_phrase(mnemonic_str, Language::English).expect("invalid mnemonic_str");
+        let mnemonic = Mnemonic::from_phrase(mnemonic_str).expect("invalid mnemonic_str");
+        assert_eq!(mnemonic.phrase().split_whitespace().count(), 24);
         assert_eq!(mnemonic.entropy().len(), 32);
 
         assert_eq!(mnemonic.entropy(), response.bip39_entropy);
@@ -3371,8 +3367,7 @@ mod test {
         let mnemonic_str =
             "legal winner thank year wave sausage worth useful legal winner thank yellow";
         let expected_account_key = {
-            let mnemonic =
-                Mnemonic::from_phrase(mnemonic_str, Language::English).expect("from_phrase failed");
+            let mnemonic = Mnemonic::from_phrase(mnemonic_str).expect("from_phrase failed");
             let key = mnemonic.derive_slip10_key(666);
             AccountKey::from(key)
         };
@@ -3389,15 +3384,36 @@ mod test {
             AccountKey::try_from(response.account_key.as_ref().unwrap()).unwrap(),
         );
 
-        // Calling with no mnemonic or invalid mnemonic should error.
-        let request = api::GetAccountKeyFromMnemonicRequest::default();
-        assert!(client.get_account_key_from_mnemonic(&request).is_err());
-
+        // Whitespace normalization must not change the derived account.
         let request = api::GetAccountKeyFromMnemonicRequest {
-            mnemonic: "lol".to_string(),
-            ..Default::default()
+            mnemonic: format!("  {}\n", mnemonic_str.replace(' ', "\t")),
+            account_index: 666,
         };
-        assert!(client.get_account_key_from_mnemonic(&request).is_err());
+        let response = client.get_account_key_from_mnemonic(&request).unwrap();
+        assert_eq!(
+            expected_account_key,
+            AccountKey::try_from(response.account_key.as_ref().unwrap()).unwrap(),
+        );
+
+        // Invalid mnemonics must retain the INVALID_ARGUMENT RPC status.
+        for mnemonic in [
+            String::new(),
+            "lol".to_string(),
+            mnemonic_str.to_uppercase(),
+            mnemonic_str.replace("yellow", "not-a-word"),
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon".to_string(),
+        ] {
+            let request = api::GetAccountKeyFromMnemonicRequest {
+                mnemonic,
+                ..Default::default()
+            };
+            match client.get_account_key_from_mnemonic(&request) {
+                Err(GrpcError::RpcFailure(status)) => {
+                    assert_eq!(status.code(), RpcStatusCode::INVALID_ARGUMENT);
+                }
+                result => panic!("Expected INVALID_ARGUMENT, got {result:?}"),
+            }
+        }
     }
 
     #[test_with_logger]
@@ -3953,7 +3969,7 @@ mod test {
         add_block_to_ledger(
             &mut ledger_db,
             BLOCK_VERSION,
-            &[recipient.clone()],
+            slice::from_ref(&recipient),
             Amount::new(DEFAULT_PER_RECIPIENT_AMOUNT, Mob::ID),
             &[KeyImage::from(1), KeyImage::from(2), KeyImage::from(3)],
             &mut rng,
@@ -4063,7 +4079,7 @@ mod test {
         add_block_to_ledger(
             &mut ledger_db,
             BLOCK_VERSION,
-            &[recipient.clone()],
+            slice::from_ref(&recipient),
             Amount::new(DEFAULT_PER_RECIPIENT_AMOUNT, Mob::ID),
             &[KeyImage::from(4), KeyImage::from(5), KeyImage::from(6)],
             &mut rng,
@@ -4258,7 +4274,13 @@ mod test {
             create_tx_out(Amount::new(10, Mob::ID), &receiver.subaddress(0), &mut rng);
         let confirmation = TxOutConfirmationNumber::from(&shared_secret);
 
-        add_txos_to_ledger(&mut ledger_db, BLOCK_VERSION, &[tx_out.clone()], &mut rng).unwrap();
+        add_txos_to_ledger(
+            &mut ledger_db,
+            BLOCK_VERSION,
+            slice::from_ref(&tx_out),
+            &mut rng,
+        )
+        .unwrap();
 
         // A request with a valid confirmation number and monitor ID should return
         // Verified
@@ -5103,7 +5125,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 123,
                 receiver: receiver1.default_subaddress(),
@@ -5525,7 +5547,7 @@ mod test {
         // Generate random recipient.
         let receiver1 = AccountKey::random(&mut rng);
 
-        let outlays = vec![Outlay {
+        let outlays = [Outlay {
             value: 123,
             receiver: receiver1.default_subaddress(),
             tx_private_key: None,
@@ -6299,9 +6321,7 @@ mod test {
             .unwrap();
 
             // Use bip39 entropy to construct AccountKey.
-            let mnemonic =
-                Mnemonic::from_entropy(response.bip39_entropy.as_slice(), Language::English)
-                    .unwrap();
+            let mnemonic = Mnemonic::from_entropy(response.bip39_entropy.as_slice()).unwrap();
             let key = mnemonic.derive_slip10_key(0);
             let account_key = AccountKey::from(key);
 
@@ -6360,7 +6380,7 @@ mod test {
             get_testing_environment(
                 BLOCK_VERSION,
                 num_random_recipients,
-                &[sender_default_subaddress.clone()],
+                slice::from_ref(&sender_default_subaddress),
                 &[],
                 logger.clone(),
                 &mut rng,
@@ -6371,7 +6391,7 @@ mod test {
             let _ = add_block_to_ledger(
                 &mut ledger_db,
                 BLOCK_VERSION,
-                &[sender_default_subaddress.clone()],
+                slice::from_ref(&sender_default_subaddress),
                 Amount::new(DEFAULT_PER_RECIPIENT_AMOUNT, Mob::ID),
                 &[KeyImage::from(rng.next_u64())],
                 &mut rng,
@@ -6558,7 +6578,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 123,
                 receiver: receiver1.default_subaddress(),
@@ -6820,7 +6840,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 123,
                 receiver: receiver1.default_subaddress(),
@@ -7007,7 +7027,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 10,
                 receiver: receiver1.default_subaddress(),
@@ -7157,7 +7177,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random_with_fog(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 123,
                 receiver: receiver1.default_subaddress(),
@@ -7287,7 +7307,7 @@ mod test {
         let receiver1 = AccountKey::random(&mut rng);
         let receiver2 = AccountKey::random_with_fog(&mut rng);
 
-        let outlays = vec![
+        let outlays = [
             Outlay {
                 value: 123,
                 receiver: receiver1.default_subaddress(),
@@ -7671,7 +7691,13 @@ mod test {
             &mut rng,
         );
 
-        add_txos_to_ledger(&mut ledger_db, BLOCK_VERSION, &[tx_out.clone()], &mut rng).unwrap();
+        add_txos_to_ledger(
+            &mut ledger_db,
+            BLOCK_VERSION,
+            slice::from_ref(&tx_out),
+            &mut rng,
+        )
+        .unwrap();
 
         let tx_public_key = tx_out.public_key;
 
@@ -7775,7 +7801,7 @@ mod test {
         let bip39_entropy = [4u8; 32];
 
         // Use bip39 entropy to construct AccountKey.
-        let mnemonic = Mnemonic::from_entropy(&bip39_entropy, Language::English).unwrap();
+        let mnemonic = Mnemonic::from_entropy(bip39_entropy).unwrap();
         let key = mnemonic.derive_slip10_key(0);
         let account_key = AccountKey::from(key);
 
@@ -7785,7 +7811,13 @@ mod test {
             &mut rng,
         );
 
-        add_txos_to_ledger(&mut ledger_db, BLOCK_VERSION, &[tx_out.clone()], &mut rng).unwrap();
+        add_txos_to_ledger(
+            &mut ledger_db,
+            BLOCK_VERSION,
+            slice::from_ref(&tx_out),
+            &mut rng,
+        )
+        .unwrap();
 
         let tx_public_key = tx_out.public_key;
 

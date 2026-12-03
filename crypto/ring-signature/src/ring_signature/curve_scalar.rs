@@ -13,7 +13,7 @@ use mc_util_repr_bytes::{
     derive_core_cmp_from_as_ref, derive_debug_and_display_hex_from_as_ref,
     derive_try_from_slice_from_repr_bytes, typenum::U32, GenericArray, ReprBytes,
 };
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::Zeroize;
 
 #[cfg(feature = "prost")]
@@ -47,7 +47,7 @@ impl CurveScalar {
 }
 
 impl FromRandom for CurveScalar {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> Self {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> Self {
         Self {
             scalar: Scalar::random(csprng),
         }

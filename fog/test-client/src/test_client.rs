@@ -23,13 +23,13 @@ use mc_transaction_core::{constants::RING_SIZE, tokens::Mob, Amount, Token};
 use mc_transaction_extra::MemoType;
 use mc_util_grpc::GrpcRetryConfig;
 use mc_util_telemetry::{
-    block_span_builder, mark_span_as_active, telemetry_static_key, tracer, Context, Key, Span,
-    SpanKind, Tracer,
+    block_span_builder, mark_span_as_active, telemetry_static_key, tracer, Context, Key, KeyValue,
+    Span, SpanKind, Tracer,
 };
 use mc_util_uri::ConsensusClientUri;
 use more_asserts::assert_gt;
 use once_cell::sync::OnceCell;
-use rand::{thread_rng, Rng};
+use rand::{rng as thread_rng, RngExt};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -621,7 +621,10 @@ impl TestClient {
         let mut span = block_span_builder(&tracer, "test_iteration", transfer_data.block_count)
             .with_start_time(transfer_start)
             .start(&tracer);
-        span.set_attribute(TELEMETRY_BLOCK_INDEX_KEY.i64(transfer_data.block_count as i64));
+        span.set_attribute(KeyValue::new(
+            TELEMETRY_BLOCK_INDEX_KEY,
+            transfer_data.block_count as i64,
+        ));
 
         let _active = mark_span_as_active(span);
 
@@ -782,8 +785,8 @@ impl TestClient {
 
         // Note: McRng does not implement rand::Rng because rand historically
         // has not been no_std
-        let tok1_val = 1 + thread_rng().gen_range(0..self.policy.transfer_amount);
-        let tok2_val = 1 + thread_rng().gen_range(0..self.policy.transfer_amount);
+        let tok1_val = 1 + thread_rng().random_range(0..self.policy.transfer_amount);
+        let tok2_val = 1 + thread_rng().random_range(0..self.policy.transfer_amount);
 
         log::info!(
             self.logger,
@@ -832,7 +835,7 @@ impl TestClient {
         // In the partial fill case, counter-party decides how much to fill it
         // We'll choose a random number in the range [0, self.tok1_val].
         let (fill_amount, fractional_tok1_val) = if is_partial_fill {
-            let fractional_tok2_val = thread_rng().gen_range(0..tok2_val + 1);
+            let fractional_tok2_val = thread_rng().random_range(0..tok2_val + 1);
             // Because of the partial fill, the actual amount of tok1 transfered
             // to the source is going to be fractional_tok1_val, not tok1_val.
             // Similarly, the actual amount of tok2 transfered to target is less.
@@ -939,7 +942,10 @@ impl TestClient {
         let mut span = block_span_builder(&tracer, "test_iteration", transfer_data.block_count)
             .with_start_time(transfer_start)
             .start(&tracer);
-        span.set_attribute(TELEMETRY_BLOCK_INDEX_KEY.i64(transfer_data.block_count as i64));
+        span.set_attribute(KeyValue::new(
+            TELEMETRY_BLOCK_INDEX_KEY,
+            transfer_data.block_count as i64,
+        ));
         let _active = mark_span_as_active(span);
 
         let start = Instant::now();
@@ -1075,7 +1081,7 @@ impl TestClient {
 
                 // Every two rounds through all the clients, we switch whether we are doing
                 // partial fills or non-partial fills.
-                let is_partial_fill = ((ti / (2 * client_count)) % 2) == 0;
+                let is_partial_fill = (ti / (2 * client_count)).is_multiple_of(2);
 
                 self.test_atomic_swap(
                     token_id1,

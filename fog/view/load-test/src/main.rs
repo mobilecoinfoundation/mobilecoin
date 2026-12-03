@@ -63,7 +63,7 @@ impl Counters {
         if self.num_requests == 0 {
             0f64
         } else {
-            (self.total_millis_latency / self.num_requests) as f64 / 1000f64
+            self.total_millis_latency as f64 / self.num_requests as f64 / 1000f64
         }
     }
 }
@@ -108,7 +108,7 @@ fn worker_thread(
         })
         .expect("request");
     let rng_record = &(resp.rng_records[0]);
-    let private_key = FromRandom::from_random(&mut rand::thread_rng());
+    let private_key = FromRandom::from_random(&mut rand::rng());
     let rng = VersionedKexRng::try_from_kex_pubkey(&rng_record.pubkey, &private_key).expect("kex");
     let search_keys = rng.take(num_search_keys).collect::<Vec<Vec<u8>>>();
 

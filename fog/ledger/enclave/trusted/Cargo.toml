@@ -8,9 +8,10 @@ rust-version = { workspace = true }
 
 # Declare as an empty workspace to not confuse cargo.
 [workspace]
+resolver = "3"
 
 [workspace.package]
-rust-version = "1.83.0"
+rust-version = "1.99.0"
 
 [lib]
 crate-type = ["staticlib"]
@@ -67,17 +68,20 @@ overflow-checks = false
 
 [patch.crates-io]
 # Fork and rename to use "OG" dalek-cryptography with latest dependencies.
-bulletproofs-og = { git = "https://github.com/mobilecoinfoundation/bulletproofs.git", rev = "9abfdc054d9ba65f1e185ea1e6eff3947ce879dc" }
+bulletproofs-og = { git = "https://github.com/mobilecoinfoundation/bulletproofs.git", rev = "e7ba85f847fd2beaa67448711de60d6dfd6ac052" }
 
-# Patched to disable the cpuid instruction because that is incompatible with our sgx builds.
-cpufeatures = { git = "https://github.com/mobilecoinfoundation/RustCrypto-utils.git", rev = "f04659dd5dd39fd2f02a4bf14c39a39825d1c8d3" }
+# Additional rand 0.10 compatibility patches.
+merlin = { git = "https://github.com/mobilecoinofficial/merlin.git", rev = "0bf3a40f3bc6a7e1fba59988fc3ed563093c69c5" }
+
+# Patch cpufeatures 0.3 to avoid executing CPUID inside SGX enclaves.
+cpufeatures = { git = "https://github.com/mobilecoinfoundation/RustCrypto-utils.git", rev = "b2e29356134eaec02a9c848cc6c1b2e8c244b20c" }
 
 # Our patches for newer bindgen, no-std
-mbedtls = { git = "https://github.com/mobilecoinfoundation/rust-mbedtls.git", rev = "f82523478a1dd813ca381c190175355d249a8123" }
-mbedtls-sys-auto = { git = "https://github.com/mobilecoinfoundation/rust-mbedtls.git", rev = "f82523478a1dd813ca381c190175355d249a8123" }
+mbedtls = { git = "https://github.com/mobilecoinfoundation/rust-mbedtls.git", rev = "0bddacc981ac782ca2e2f8aa5ffa25ce0e3d8273" }
+mbedtls-sys-auto = { git = "https://github.com/mobilecoinfoundation/rust-mbedtls.git", rev = "0bddacc981ac782ca2e2f8aa5ffa25ce0e3d8273" }
 
-# Fork and rename to use "OG" dalek-cryptography.
-schnorrkel-og = { git = "https://github.com/mobilecoinfoundation/schnorrkel.git", rev = "049bf9d30f3bbe072e2ad1b5eefdf0f3c851215e" }
+# curve25519-dalek 5 and rand 0.10 support are not yet published upstream.
+schnorrkel = { git = "https://github.com/mobilecoinfoundation/schnorrkel.git", rev = "65300ab0d2efaf7853f6eaa8cf6930116850e30a" }
 
 # Fixes the following:
 # * Allow enabling `serde/std` without also requiring `serde_cbor/std` to be enabled.

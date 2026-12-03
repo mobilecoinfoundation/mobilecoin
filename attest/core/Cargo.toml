@@ -17,11 +17,9 @@ rust-version = { workspace = true }
 [features]
 default = ["std"]
 std = [
-    "digest/std",
     "displaydoc/std",
     "mc-common/std",
     "mc-util-encodings/std",
-    "sha2/std",
 ]
 
 [dependencies]
@@ -57,7 +55,6 @@ cargo-emit = { workspace = true }
 [dev-dependencies]
 mc-util-serial = { workspace = true }
 
-bincode = { workspace = true }
 hex = { workspace = true }
 pem = { workspace = true }
 rand = { workspace = true }

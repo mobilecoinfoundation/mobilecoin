@@ -8,7 +8,7 @@ documentation = "https://dingelish.github.io/"
 description = "Rust SGX SDK provides the ability to write Intel SGX applications in Rust Programming Language."
 # TODO: Consider making sgx a self-contained workspace and get the value from there.
 edition = "2015"
-rust-version = "1.83.0"
+rust-version = "1.99.0"
 
 include = [
     "LICENSE",
@@ -29,4 +29,4 @@ crate-type = ["rlib"]
 default = []
 
 [dependencies]
-mc-sgx-core-sys-types = "0.12.0"
+mc-sgx-core-sys-types = "0.14.0"

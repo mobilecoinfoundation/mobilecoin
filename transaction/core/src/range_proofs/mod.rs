@@ -13,7 +13,7 @@ use bulletproofs_og::{BulletproofGens, PedersenGens as BPPedersenGens, RangeProo
 use curve25519_dalek::{ristretto::CompressedRistretto, scalar::Scalar};
 use mc_crypto_ring_signature::PedersenGens;
 use merlin::Transcript;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 
 pub mod error;
 use crate::domain_separators::BULLETPROOF_DOMAIN_TAG;
@@ -40,7 +40,7 @@ lazy_static! {
 /// # Returns
 /// The proof and the Pedersen commitments from `values` and `blindings` (padded
 /// to a power of 2).
-pub fn generate_range_proofs<T: RngCore + CryptoRng>(
+pub fn generate_range_proofs<T: CryptoRng>(
     values: &[u64],
     blindings: &[Scalar],
     pedersen_generators: &PedersenGens,
@@ -76,7 +76,7 @@ pub fn generate_range_proofs<T: RngCore + CryptoRng>(
 /// `commitments` - Commitments to secret values that lie in the range [0,2^64).
 /// `pedersen_generators` - Pedersen generators on which the commitments are
 /// based `rng` - Randomness.
-pub fn check_range_proofs<T: RngCore + CryptoRng>(
+pub fn check_range_proofs<T: CryptoRng>(
     range_proof: &RangeProof,
     commitments: &[CompressedRistretto],
     pedersen_generators: &PedersenGens,
@@ -135,6 +135,7 @@ pub mod tests {
     use crate::ring_signature::generators;
     use curve25519_dalek::ristretto::RistrettoPoint;
     use mc_util_test_helper::get_seeded_rng;
+    use rand_core::Rng;
 
     fn generate_and_check(values: Vec<u64>, blindings: Vec<Scalar>) {
         let mut rng = get_seeded_rng();
@@ -177,7 +178,7 @@ pub mod tests {
 
         // Modify a commitment.
         let mut wrong_commitments = commitments;
-        wrong_commitments[0] = RistrettoPoint::random(&mut rng).compress();
+        wrong_commitments[0] = RistrettoPoint::mul_base(&Scalar::random(&mut rng)).compress();
 
         match check_range_proofs(&proof, &wrong_commitments, &generators(0), &mut rng) {
             Ok(_) => panic!(),

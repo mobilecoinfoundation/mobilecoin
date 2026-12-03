@@ -75,7 +75,7 @@ use mc_transaction_core::{
 // blocking
 use once_cell::race::OnceBox;
 use prost::Message;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 
 /// Domain separator for unified fees transaction private key.
 pub const FEES_OUTPUT_PRIVATE_KEY_DOMAIN_TAG: &str = "mc_fees_output_private_key";
@@ -159,7 +159,7 @@ impl SgxConsensusEnclave {
         }
     }
 
-    fn encrypt_well_formed_tx<R: RngCore + CryptoRng>(
+    fn encrypt_well_formed_tx<R: CryptoRng>(
         &self,
         well_formed_tx: &WellFormedTx,
         rng: &mut R,
@@ -212,7 +212,7 @@ impl SgxConsensusEnclave {
         root_element: &TxOutMembershipElement,
         config: &BlockchainConfig,
         ct_min_fees: &CtTokenMap<u64>,
-        rng: &mut (impl RngCore + CryptoRng),
+        rng: &mut impl CryptoRng,
     ) -> Result<Vec<Tx>> {
         // Short-circuit if there are no transactions.
         if well_formed_encrypted_txs_with_proofs.is_empty() {
@@ -918,7 +918,7 @@ impl ConsensusEnclave for SgxConsensusEnclave {
         // Sort outputs and key images. This removes ordering information which could be
         // used to infer the per-transaction relationships among outputs and/or
         // key images.
-        outputs.sort_by(|a, b| a.public_key.cmp(&b.public_key));
+        outputs.sort_by_key(|output| output.public_key);
         key_images.sort();
 
         // Get the list of MintConfigTxs included in the block.
@@ -1052,7 +1052,7 @@ mod tests {
         sign_mint_tx_prefix, AccountKey,
     };
     use mc_util_from_random::FromRandom;
-    use rand_core::SeedableRng;
+    use rand_core::{Rng, SeedableRng};
     use rand_hc::Hc128Rng;
 
     // The private keys here are only used by tests. They do not need to be
@@ -1556,7 +1556,7 @@ mod tests {
                     add_txos_to_ledger(
                         &mut ledger,
                         block_version,
-                        &[spendable_output.clone()],
+                        core::slice::from_ref(&spendable_output),
                         &mut rng,
                     )
                     .unwrap();
@@ -1726,9 +1726,7 @@ mod tests {
             let block_zero_contents = ledger.get_block_contents(0).unwrap();
 
             let mut new_transactions = Vec::new();
-            for i in 0..num_transactions {
-                let tx_out = &block_zero_contents.outputs[i];
-
+            for tx_out in block_zero_contents.outputs.iter().take(num_transactions) {
                 let tx = create_transaction(
                     block_version,
                     &ledger,
@@ -1837,9 +1835,11 @@ mod tests {
             let mut rng = Hc128Rng::from_seed([77u8; 32]);
 
             let mut new_transactions = Vec::new();
-            for i in 0..num_transactions - 1 {
-                let tx_out = &block_zero_contents.outputs[i];
-
+            for tx_out in block_zero_contents
+                .outputs
+                .iter()
+                .take(num_transactions - 1)
+            {
                 let tx = create_transaction(
                     block_version,
                     &ledger,
@@ -1951,9 +1951,7 @@ mod tests {
             let block_zero_contents = ledger.get_block_contents(0).unwrap();
 
             let mut new_transactions = Vec::new();
-            for i in 0..num_transactions {
-                let tx_out = &block_zero_contents.outputs[i];
-
+            for tx_out in block_zero_contents.outputs.iter().take(num_transactions) {
                 let tx = create_transaction(
                     block_version,
                     &ledger,
@@ -2057,9 +2055,7 @@ mod tests {
             let block_zero_contents = ledger.get_block_contents(0).unwrap();
 
             let mut new_transactions = Vec::new();
-            for i in 0..num_transactions {
-                let tx_out = &block_zero_contents.outputs[i];
-
+            for tx_out in block_zero_contents.outputs.iter().take(num_transactions) {
                 let tx = create_transaction(
                     block_version,
                     &ledger,
@@ -2145,9 +2141,7 @@ mod tests {
             let block_zero_contents = ledger.get_block_contents(0).unwrap();
 
             let mut new_transactions = Vec::new();
-            for i in 0..num_transactions {
-                let tx_out = &block_zero_contents.outputs[i];
-
+            for tx_out in block_zero_contents.outputs.iter().take(num_transactions) {
                 let tx = create_transaction(
                     block_version,
                     &ledger,

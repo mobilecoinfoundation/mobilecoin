@@ -161,7 +161,7 @@ impl DbFetcher {
     }
 
     /// Get a locked reference to the shared state.
-    fn shared_state(&self) -> MutexGuard<DbFetcherSharedState> {
+    fn shared_state(&self) -> MutexGuard<'_, DbFetcherSharedState> {
         self.shared_state.lock().expect("mutex poisoned")
     }
 }
@@ -392,7 +392,7 @@ where
         may_have_more_work
     }
 
-    fn shared_state(&self) -> MutexGuard<DbFetcherSharedState> {
+    fn shared_state(&self) -> MutexGuard<'_, DbFetcherSharedState> {
         self.shared_state.lock().expect("mutex poisoned")
     }
 }
@@ -408,6 +408,22 @@ mod tests {
     use mc_fog_test_infra::db_tests::{random_block, random_kex_rng_pubkey};
     use mc_util_from_random::FromRandom;
     use rand::{rngs::StdRng, SeedableRng};
+
+    fn wait_for_last_scanned_block(db_fetcher: &DbFetcher, expected_block: u64) {
+        for _ in 0..500 {
+            let ingress_keys = db_fetcher.get_highest_processed_block_context();
+            if ingress_keys.len() == 1 && ingress_keys[0].last_scanned_block == Some(expected_block)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(10));
+        }
+
+        panic!(
+            "timed out waiting for last scanned block {expected_block}; current context: {:?}",
+            db_fetcher.get_highest_processed_block_context()
+        );
+    }
 
     #[test_with_logger]
     fn basic_single_ingress_key(logger: Logger) {
@@ -497,7 +513,7 @@ mod tests {
 
         assert!(db_fetcher.get_pending_fetched_records().is_empty()); // The previous call should have drained this
 
-        sleep(Duration::from_millis(100));
+        wait_for_last_scanned_block(&db_fetcher, 19);
 
         let ingress_keys = db_fetcher.get_highest_processed_block_context();
         assert_eq!(
@@ -543,7 +559,7 @@ mod tests {
 
         assert!(db_fetcher.get_pending_fetched_records().is_empty()); // The previous call should have drained this
 
-        sleep(Duration::from_millis(100));
+        wait_for_last_scanned_block(&db_fetcher, 29);
 
         let ingress_keys = db_fetcher.get_highest_processed_block_context();
         assert_eq!(
@@ -575,7 +591,7 @@ mod tests {
 
         assert!(db_fetcher.get_pending_fetched_records().is_empty());
 
-        sleep(Duration::from_millis(100));
+        wait_for_last_scanned_block(&db_fetcher, 49);
 
         let ingress_keys = db_fetcher.get_highest_processed_block_context();
         assert_eq!(

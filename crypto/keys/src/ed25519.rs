@@ -8,7 +8,7 @@ use crate::{
     SignatureEncoding, SignatureError, Signer, Verifier,
 };
 use digest::{
-    generic_array::typenum::{U32, U64},
+    typenum::{U32, U64},
     Digest,
 };
 use ed25519::{Signature, SignatureBytes};
@@ -22,7 +22,7 @@ use mc_util_repr_bytes::{
     derive_core_cmp_from_as_ref, derive_debug_and_display_hex_from_as_ref,
     derive_repr_bytes_from_as_ref_and_try_from,
 };
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use zeroize::Zeroize;
 
 #[cfg(feature = "alloc")]
@@ -207,12 +207,16 @@ impl DistinguishedEncoding for Ed25519Public {
     }
 }
 
-impl<D: Digest<OutputSize = U64>> DigestVerifier<D, Ed25519Signature> for Ed25519Public {
-    fn verify_digest(&self, digest: D, signature: &Ed25519Signature) -> Result<(), SignatureError> {
+impl<D: Digest<OutputSize = U64> + digest::Update> DigestVerifier<D, Ed25519Signature>
+    for Ed25519Public
+{
+    fn verify_digest<F: Fn(&mut D) -> Result<(), SignatureError>>(
+        &self,
+        f: F,
+        signature: &Ed25519Signature,
+    ) -> Result<(), SignatureError> {
         let sig = DalekSignature::from(&signature.to_bytes());
-        self.0
-            .verify_prehashed(digest, None, &sig)
-            .map_err(|_e| SignatureError::new())
+        self.0.verify_digest(f, &sig)
     }
 }
 
@@ -309,9 +313,10 @@ impl PrivateKey for Ed25519Private {
 }
 
 impl FromRandom for Ed25519Private {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> Self {
-        let signing_key = SigningKey::generate(csprng);
-        Self(signing_key.to_bytes())
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> Self {
+        let mut secret_key = [0u8; 32];
+        csprng.fill_bytes(&mut secret_key);
+        Self(secret_key)
     }
 }
 
@@ -348,19 +353,28 @@ impl Ed25519Pair {
     }
 }
 
-impl<D: Digest<OutputSize = U64>> DigestSigner<D, Ed25519Signature> for Ed25519Pair {
-    fn try_sign_digest(&self, digest: D) -> Result<Ed25519Signature, SignatureError> {
-        let sig = self.0.sign_prehashed(digest, None)?;
+impl<D: Digest<OutputSize = U64> + digest::Update> DigestSigner<D, Ed25519Signature>
+    for Ed25519Pair
+{
+    fn try_sign_digest<F: Fn(&mut D) -> Result<(), SignatureError>>(
+        &self,
+        f: F,
+    ) -> Result<Ed25519Signature, SignatureError> {
+        let sig: DalekSignature = self.0.try_sign_digest(f)?;
         Ok(Ed25519Signature::new(sig.to_bytes()))
     }
 }
 
-impl<D: Digest<OutputSize = U64>> DigestVerifier<D, Ed25519Signature> for Ed25519Pair {
-    fn verify_digest(&self, digest: D, signature: &Ed25519Signature) -> Result<(), SignatureError> {
+impl<D: Digest<OutputSize = U64> + digest::Update> DigestVerifier<D, Ed25519Signature>
+    for Ed25519Pair
+{
+    fn verify_digest<F: Fn(&mut D) -> Result<(), SignatureError>>(
+        &self,
+        f: F,
+        signature: &Ed25519Signature,
+    ) -> Result<(), SignatureError> {
         let sig = DalekSignature::from(&signature.to_bytes());
-        self.0
-            .verify_prehashed(digest, None, &sig)
-            .map_err(|_e| SignatureError::new())
+        self.0.verifying_key().verify_digest(f, &sig)
     }
 }
 
@@ -372,7 +386,7 @@ impl From<Ed25519Private> for Ed25519Pair {
 }
 
 impl FromRandom for Ed25519Pair {
-    fn from_random<R: CryptoRng + RngCore>(csprng: &mut R) -> Self {
+    fn from_random<R: CryptoRng>(csprng: &mut R) -> Self {
         Self(SigningKey::generate(csprng))
     }
 }
@@ -549,16 +563,27 @@ mod ed25519_tests {
             c: 54321,
         };
 
-        let mut hasher = PseudoMerlin(Sha512::default());
+        let mut hasher = PseudoMerlin(Sha512::new());
         data.append_to_transcript(b"test", &mut hasher);
+        let digest = hasher.inner;
         let sig = pair
-            .try_sign_digest(hasher.inner)
+            .try_sign_digest(|hasher: &mut Sha512| {
+                *hasher = digest.clone();
+                Ok(())
+            })
             .expect("Failed to sign digest");
 
-        let mut hasher = PseudoMerlin(Sha512::default());
+        let mut hasher = PseudoMerlin(Sha512::new());
         data.append_to_transcript(b"test", &mut hasher);
-        pair.verify_digest(hasher.inner, &sig)
-            .expect("Failed to validate digest signature");
+        let digest = hasher.inner;
+        pair.verify_digest(
+            |hasher: &mut Sha512| {
+                *hasher = digest.clone();
+                Ok(())
+            },
+            &sig,
+        )
+        .expect("Failed to validate digest signature");
     }
 
     // Test that our (typenum) constant for the size of Ed25519 matches the
@@ -656,7 +681,7 @@ mod ed25519_tests {
             ED25519_PKI_DER_PREFIX,
             "Our prefix doesn't match openssl prefix:\n{:X?}\n{:X?}",
             &bytes[0..16],
-            &ED25519_PKI_DER_PREFIX
+            ED25519_PKI_DER_PREFIX
         );
     }
 
@@ -707,7 +732,7 @@ mod ed25519_tests {
             ED25519_SPKI_DER_PREFIX,
             "Our prefix doesn't match openssl prefix:\n{:X?}\n{:X?}",
             &bytes[0..12],
-            &ED25519_SPKI_DER_PREFIX
+            ED25519_SPKI_DER_PREFIX
         );
     }
 }

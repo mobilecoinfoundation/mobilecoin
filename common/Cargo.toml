@@ -27,6 +27,16 @@ loggers = [
 ]
 
 [dependencies]
+
+backtrace = { workspace = true, optional = true }
+cfg-if = { workspace = true }
+chrono = { workspace = true, optional = true }
+displaydoc = { workspace = true }
+hashbrown = { workspace = true, features = ["serde"] }
+hex = { workspace = true }
+hex_fmt = { workspace = true }
+hostname = { workspace = true, optional = true }
+lazy_static = { workspace = true, optional = true }
 mc-crypto-digestible = { workspace = true }
 mc-crypto-keys = { workspace = true, features = ["serde", "alloc", "prost"] }
 mc-rand = { workspace = true }
@@ -36,19 +46,9 @@ mc-util-build-info = { workspace = true, optional = true }
 mc-util-logger-macros = { workspace = true, optional = true }
 # Note: mc-util-serial is an unused dependency, but anywhere we forward serde/std, we need to get rmp-serde/std also, or the build breaks.
 mc-util-serial = { workspace = true }
-
-backtrace = { workspace = true, optional = true }
-cfg-if = { workspace = true }
-chrono = { workspace = true, optional = true }
-displaydoc = { workspace = true }
-hashbrown = { workspace = true, features = ["serde", "nightly"] }
-hex = { workspace = true }
-hex_fmt = { workspace = true }
-hostname = { workspace = true, optional = true }
-lazy_static = { workspace = true, optional = true }
 prost = { workspace = true, features = ["prost-derive"] }
 rand_core = { workspace = true }
-sentry = { workspace = true, features = ["backtrace", "contexts", "log", "panic", "reqwest", "rustls", "serde_json", "slog"], optional = true }
+sentry = { workspace = true, features = ["backtrace", "contexts", "log", "panic", "reqwest", "rustls", "slog"], optional = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 sha3 = { workspace = true }
 siphasher = { workspace = true }

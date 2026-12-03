@@ -96,7 +96,7 @@ mod compressed_commitment_tests {
         CompressedCommitment,
     };
     use curve25519_dalek::ristretto::CompressedRistretto;
-    use mc_util_test_helper::{run_with_several_seeds, RngCore};
+    use mc_util_test_helper::{run_with_several_seeds, Rng};
 
     #[test]
     // Commitment::new should create the correct RistrettoPoint.

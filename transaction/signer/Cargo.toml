@@ -21,11 +21,11 @@ clap = { workspace = true, features = ["derive"] }
 displaydoc = { workspace = true }
 hex = { workspace = true }
 log = { workspace = true }
+rand = { workspace = true, features = ["thread_rng"] }
 rand_core = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 subtle = { workspace = true, features = ["i128"] }
-tiny-bip39 = { workspace = true }
 zeroize = { workspace = true }
 
 # MobileCoin dependencies

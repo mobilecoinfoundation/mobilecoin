@@ -43,7 +43,6 @@ pub use self::{
 
 use mc_crypto_hashes::{Blake2b512, Digest};
 use mc_crypto_keys::{CompressedRistrettoPublic, RistrettoPublic};
-
 /// The base point for blinding factors used with all amount commitments
 pub const B_BLINDING: RistrettoPoint = RISTRETTO_BASEPOINT_POINT;
 
@@ -66,7 +65,7 @@ impl PedersenGens {
     pub fn commit(&self, value: Scalar, blinding: Scalar) -> RistrettoPoint {
         // Use optimised Straus' method if alloc is available
         #[cfg(feature = "alloc")]
-        return RistrettoPoint::multiscalar_mul(&[value, blinding], &[self.B, self.B_blinding]);
+        return RistrettoPoint::multiscalar_mul([value, blinding], [self.B, self.B_blinding]);
 
         // Otherwise fallback to naive method
         #[cfg(not(feature = "alloc"))]

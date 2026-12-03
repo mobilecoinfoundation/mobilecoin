@@ -421,7 +421,7 @@ impl FromBase64 for Quote {
     /// is a binary-incompatible partial structure, minus the signature length
     /// and data.
     fn from_base64(s: &str) -> Result<Self, QuoteError> {
-        if s.len() % 4 != 0 {
+        if !s.len().is_multiple_of(4) {
             return Err(EncodingError::InvalidInputLength.into());
         }
 
@@ -538,6 +538,7 @@ mod test {
     extern crate std;
 
     use super::*;
+    use mc_util_serial::{deserialize, serialize};
     use std::format;
 
     const QUOTE_OK: &str = include_str!("../data/test/quote_ok.txt");
@@ -572,9 +573,8 @@ mod test {
     fn serde_round_trip() {
         let quote =
             Quote::from_base64(QUOTE_OK).expect("Could not create quote from base64 string");
-        let serialized = bincode::serialize(&quote).expect("Could not serialize quote.");
-        let quote2: Quote =
-            bincode::deserialize(&serialized).expect("Could not deserialize quote.");
+        let serialized = serialize(&quote).expect("Could not serialize quote.");
+        let quote2: Quote = deserialize(&serialized).expect("Could not deserialize quote.");
         assert_eq!(quote, quote2);
     }
 
@@ -593,7 +593,7 @@ mod test {
     fn debug_fmt() {
         let quote =
             Quote::from_base64(QUOTE_OK).expect("Could not create quote from base64 string");
-        let debug_str = format!("{:?}", &quote);
+        let debug_str = format!("{quote:?}");
         assert_eq!(QUOTE_OK_STR.trim(), debug_str.trim());
     }
 

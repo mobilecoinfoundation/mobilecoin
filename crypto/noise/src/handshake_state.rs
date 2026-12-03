@@ -8,12 +8,12 @@ use crate::{
     protocol_name::ProtocolName,
     symmetric_state::{SymmetricError, SymmetricOutput, SymmetricState},
 };
+use aead::array::typenum::Unsigned;
 use alloc::vec::Vec;
 use displaydoc::Display;
-use generic_array::typenum::Unsigned;
 use mc_crypto_keys::{Kex, KexReusablePrivate, ReprBytes};
 use mc_util_from_random::FromRandom;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 
 /// The public error messages which can be included in this construction
@@ -321,14 +321,13 @@ where
     fn do_write_message(
         &mut self,
         tokens: Vec<Token>,
-        csprng: &mut (impl CryptoRng + RngCore),
+        csprng: &mut impl CryptoRng,
         payload: &[u8],
     ) -> Result<Vec<u8>, HandshakeError> {
         // Create an output buffer large enough to encrypt our payload and any tokens
         // into
-        let mut retval = Vec::with_capacity(
-            tokens.len() * 32 + payload.len() + Cipher::CiphertextOverhead::to_usize(),
-        );
+        let mut retval =
+            Vec::with_capacity(tokens.len() * 32 + payload.len() + Cipher::TagSize::to_usize());
 
         for token in tokens {
             match token {
@@ -417,7 +416,7 @@ where
     /// patterns left in our handshake.
     pub fn write_message(
         mut self,
-        csprng: &mut (impl CryptoRng + RngCore),
+        csprng: &mut impl CryptoRng,
         payload: &[u8],
     ) -> Result<HandshakeOutput<KexAlgo, Cipher, DigestAlgo>, HandshakeError> {
         // This method should not be capable of being called when there are no
@@ -648,7 +647,7 @@ mod test {
         }
 
         let payload_len = output1.payload.len();
-        let challenge_len = challenge.as_bytes().len();
+        let challenge_len = challenge.len();
         assert_eq!(
             challenge.as_bytes(),
             &output1.payload[(payload_len - challenge_len)..]
@@ -680,11 +679,11 @@ mod test {
         };
 
         let payload_len = output3.payload.len();
-        let response_len = response.as_bytes().len();
+        let response_len = response.len();
         eprintln!(
             "response = {:02x?}\noutput3.payload = {:02x?}",
             response.as_bytes(),
-            &output3.payload
+            output3.payload
         );
         assert_ne!(
             response.as_bytes(),
@@ -778,7 +777,7 @@ mod test {
         }
 
         let payload_len = output1.payload.len();
-        let challenge_len = challenge.as_bytes().len();
+        let challenge_len = challenge.len();
         assert_eq!(
             challenge.as_bytes(),
             &output1.payload[(payload_len - challenge_len)..]
@@ -808,7 +807,7 @@ mod test {
         };
 
         let payload_len = output3.payload.len();
-        let response_len = response.as_bytes().len();
+        let response_len = response.len();
         assert_ne!(
             response.as_bytes(),
             &output3.payload[(payload_len - response_len)..]
