@@ -33,7 +33,7 @@ mc-common = { workspace = true }
 mc-crypto-box = { workspace = true }
 mc-crypto-digestible = { workspace = true, features = ["dalek", "derive"] }
 mc-crypto-hashes = { workspace = true }
-mc-crypto-keys = { workspace = true }
+mc-crypto-keys = { workspace = true, features = ["precomputed-tables"] }
 mc-crypto-multisig = { workspace = true }
 mc-crypto-ring-signature = { workspace = true, features = ["alloc", "serde", "prost"] }
 mc-crypto-ring-signature-signer = { workspace = true, features = ["alloc", "serde"] }

@@ -13,7 +13,7 @@ mc-attest-enclave-api = { workspace = true }
 mc-attest-trusted = { workspace = true }
 mc-attest-verifier = { workspace = true }
 mc-common = { workspace = true }
-mc-crypto-keys = { workspace = true }
+mc-crypto-keys = { workspace = true, features = ["precomputed-tables"] }
 mc-rand = { workspace = true }
 mc-sgx-compat = { workspace = true }
 mc-util-from-random = { workspace = true }
