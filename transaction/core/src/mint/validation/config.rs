@@ -52,15 +52,8 @@ pub fn validate_mint_config_tx(
 
     validate_signature(tx, governors)?;
 
-    let mut seen_configs = BTreeSet::new();
-    if tx
-        .prefix
-        .configs
-        .iter()
-        .any(|config| !seen_configs.insert(config))
-    {
-        return Err(Error::InvalidSignerSet);
-    }
+    if tx.prefix.configs.iter().collect::<BTreeSet<_>>().len() !=
+        tx.prefix.configs.len() { return Err(Error::InvalidSignerSet); }
 
     Ok(())
 }
