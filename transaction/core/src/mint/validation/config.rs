@@ -14,6 +14,7 @@ use crate::{
     },
     BlockVersion, TokenId,
 };
+use alloc::collections::BTreeSet;
 use mc_crypto_keys::Ed25519Public;
 use mc_crypto_multisig::SignerSet;
 
@@ -50,6 +51,10 @@ pub fn validate_mint_config_tx(
     }
 
     validate_signature(tx, governors)?;
+
+    if tx.prefix.configs.iter().collect::<BTreeSet<_>>().len() != tx.prefix.configs.len() {
+        return Err(Error::InvalidSignerSet);
+    }
 
     Ok(())
 }
@@ -114,6 +119,48 @@ mod tests {
     use mc_crypto_multisig::MultiSig;
     use mc_util_from_random::FromRandom;
     use mc_util_test_helper::get_seeded_rng;
+
+    #[test]
+    fn validate_mint_config_tx_rejects_duplicate_configs() {
+        let mut rng = get_seeded_rng();
+        let governor = Ed25519Pair::from_random(&mut rng);
+        let governors = SignerSet::new(vec![governor.public_key()], 1);
+        let minter = Ed25519Pair::from_random(&mut rng);
+        let token_id = 123;
+        let config = MintConfig {
+            token_id,
+            signer_set: SignerSet::new(vec![minter.public_key()], 1),
+            mint_limit: 10,
+        };
+        let distinct_config = MintConfig {
+            mint_limit: 15,
+            ..config.clone()
+        };
+        let sign_tx = |configs| {
+            let prefix = MintConfigTxPrefix {
+                token_id,
+                configs,
+                nonce: vec![0; NONCE_LENGTH],
+                tombstone_block: 10,
+                total_mint_limit: 25,
+            };
+            let signature = MultiSig::new(vec![governor.try_sign(&prefix.hash()).unwrap()]);
+            MintConfigTx { prefix, signature }
+        };
+
+        let distinct_tx = sign_tx(vec![config.clone(), distinct_config.clone()]);
+        let duplicate_tx = sign_tx(vec![config.clone(), distinct_config, config]);
+        for block_index in [Some(1), None] {
+            assert_eq!(
+                validate_mint_config_tx(&distinct_tx, block_index, BlockVersion::MAX, &governors),
+                Ok(())
+            );
+            assert_eq!(
+                validate_mint_config_tx(&duplicate_tx, block_index, BlockVersion::MAX, &governors),
+                Err(Error::InvalidSignerSet)
+            );
+        }
+    }
 
     #[test]
     fn validate_configs_accepts_valid_mint_configs() {
