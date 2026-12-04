@@ -1,6 +1,6 @@
 [package]
 name = "mc-attest-api"
-version = "7.3.0"
+version = "8.0.0"
 authors = ["MobileCoin"]
 description = "gRPC APIs for encrypted communications with an enclave"
 edition = "2021"

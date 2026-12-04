@@ -6,6 +6,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 The crates in this repository do not adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) at this time.
 
+## [8.0.0]
+
+### Fixed
+
+- Fetch transaction inputs and rings in a single request ([#4119])
+- Replace Rusoto with AWS SDK for ledger distribution ([#4126])
+- Use binary search to resume ledger distribution ([#4127])
+- Fix premature monitor sync completion in burn strategy ([#4137])
+- Fix nonce reuse in mobilecoind database encryption ([#4134])
+- Harden SGX sealed blob policy validation ([#4142])
+- Fix peer attestation identity binding ([#4143])
+- Bind sealed client response routing context ([#4144])
+- Test Fog View sealed response routing context ([#4146])
+- Fix loading sealed block signing keys as binary ([#4145])
+- Reject duplicate mint configurations ([#4149])
+
+### Changed
+
+- Adds SECURITY.md ([#4097])
+- chore: fix lints for rustc nightly-2025-12-05 ([#4098])
+- Update Rust to nightly-2026-08-15 ([#4102])
+- Enable rustfmt comment wrapping ([#4103])
+- Remove unused bincode dependency ([#4108])
+- Initial round of dependency upgrades ([#4106])
+- Update OpenTelemetry to 0.33 ([#4109])
+- Update symmetric cryptography dependencies ([#4111])
+- Update RustCrypto hashing crates ([#4112])
+- Update 25519 crates ([#4113])
+- Migrate workspace to rand 0.10 and update crypto dependencies ([#4120])
+- Update SGX crates and move back to published versions ([#4121])
+- Replace tiny-bip39 with bip0039 ([#4123])
+- install rust-analyzer by default ([#4131])
+- Update security policy ([#4133])
+- feat: allow ed25519 precomputed tables to be disabled ([#4148])
+
+[#4097]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4097
+[#4098]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4098
+[#4102]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4102
+[#4103]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4103
+[#4106]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4106
+[#4108]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4108
+[#4109]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4109
+[#4119]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4119
+[#4111]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4111
+[#4112]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4112
+[#4113]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4113
+[#4120]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4120
+[#4121]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4121
+[#4123]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4123
+[#4126]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4126
+[#4127]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4127
+[#4131]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4131
+[#4133]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4133
+[#4137]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4137
+[#4134]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4134
+[#4142]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4142
+[#4143]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4143
+[#4144]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4144
+[#4146]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4146
+[#4145]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4145
+[#4148]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4148
+[#4149]: https://github.com/mobilecoinfoundation/mobilecoin/pull/4149
+
+
 ## [7.3.0]
 
 - Preserve validator keys in ledger-sync quorum checks ([#4135])
