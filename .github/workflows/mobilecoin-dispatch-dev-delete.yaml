@@ -25,5 +25,4 @@ jobs:
     uses: ./.github/workflows/mobilecoin-workflow-dev-reset.yaml
     with:
       namespace: ${{ inputs.namespace }}
-      delete_namespace: ${{ inputs.delete_namespace }}
     secrets: inherit

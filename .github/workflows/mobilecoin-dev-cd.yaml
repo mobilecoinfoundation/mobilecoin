@@ -403,7 +403,6 @@ jobs:
     uses: ./.github/workflows/mobilecoin-workflow-dev-reset.yaml
     with:
       namespace: ${{ needs.generate-metadata.outputs.namespace }}
-      delete_namespace: true
     secrets: inherit
 
   cleanup-after-pr-to-release-branch:
@@ -414,5 +413,4 @@ jobs:
     uses: ./.github/workflows/mobilecoin-workflow-dev-reset.yaml
     with:
       namespace: ${{ needs.generate-metadata.outputs.namespace }}
-      delete_namespace: true
     secrets: inherit
