@@ -138,7 +138,7 @@ The `02-build-signed.sh` script will check to make sure all the files exist in t
     tools/release/02-build-signed.sh
 
     Usage:
-    01-build-signed.sh <--test|--main>
+    02-build-signed.sh <--test|--main>
       --test - Set up environment to build testnet enclaves
       --main - Set up environment to build mainnet enclaves
     ```

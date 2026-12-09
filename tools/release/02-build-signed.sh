@@ -137,7 +137,7 @@ do
 
   if [[ "${MRSIGNER}" == "${signer_hash}" ]]
   then
-    echo "${i}"
+    echo "${i}" | tee -a "${LOG}"
     echo "  mrsigner:  ${signer_hash}"  | tee -a "${LOG}"
     echo "  mrenclave: ${enclave_hash}" | tee -a "${LOG}"
   else
