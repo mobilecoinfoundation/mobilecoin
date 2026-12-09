@@ -1,6 +1,6 @@
 
 {
-  "image": "mobilecoin/fat-sgx-devcontainer:v24.4.3",
+  "image": "mobilecoin/fat-sgx-devcontainer:v24.4.4",
   "runArgs": [
     "--network=host"
   ],
