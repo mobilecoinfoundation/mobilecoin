@@ -17,6 +17,7 @@ use mc_common::{
 use mc_consensus_enclave::{
     ConsensusEnclave, TxContext, WellFormedEncryptedTx, WellFormedTxContext,
 };
+use mc_consensus_scp::SlotIndex;
 use mc_transaction_core::{
     constants::MAX_TRANSACTIONS_PER_BLOCK,
     tx::{TxHash, TxOutMembershipProof},
@@ -34,12 +35,25 @@ pub use untrusted_interfaces::UntrustedInterfaces;
 #[cfg(test)]
 pub use tx_manager_trait::MockTxManager;
 
+/// When a cached transaction was last active. See `TxManager::remove_expired`.
+enum LastActive {
+    /// Since the last `remove_expired` call: the transaction is new, or was
+    /// proposed again.
+    SinceLastCall,
+
+    /// In the `remove_expired` call that had this slot index, and not since.
+    AtSlot(SlotIndex),
+}
+
 struct CacheEntry {
     /// An encrypted transaction that has been found to be well-formed.
     encrypted_tx: WellFormedEncryptedTx,
 
     /// Context exposed by the enclave about this transaction.
     context: Arc<WellFormedTxContext>,
+
+    /// When this transaction was last active.
+    last_active: LastActive,
 }
 
 impl CacheEntry {
@@ -99,6 +113,7 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManagerImpl<E
         Ok(CacheEntry {
             encrypted_tx: well_formed_encrypted_tx,
             context: Arc::new(well_formed_tx_context),
+            last_active: LastActive::SinceLastCall,
         })
     }
 
@@ -118,6 +133,18 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManagerImpl<E
         self.lock_cache()
             .get(tx_hash)
             .map(|entry| entry.context.clone())
+    }
+
+    /// Marks the cached transaction with the given hash as active. Returns
+    /// false if the transaction is not in the cache.
+    fn mark_active(&self, tx_hash: &TxHash) -> bool {
+        match self.lock_cache().get_mut(tx_hash) {
+            Some(entry) => {
+                entry.last_active = LastActive::SinceLastCall;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Adds a well-formed transaction to the cache.
@@ -196,17 +223,28 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
         if let Some(context) = self.cached_context(&tx_hash) {
             // The transaction is well-formed and is in the cache. It is only
             // of use to the proposer if it is still valid.
+            //
+            // The validity check reads the ledger, so it runs while the cache
+            // is not locked: other threads, the worker among them, must not
+            // wait for it. The cache can therefore change while it runs.
             self.is_valid(context)?;
-            return Ok(tx_hash);
+
+            // The proposer goes on to submit the transaction to consensus, so
+            // it is active, and must not be removed as idle before that.
+            if self.mark_active(&tx_hash) {
+                return Ok(tx_hash);
+            }
+
+            // The transaction was removed from the cache while it was being
+            // validated. Add it again, as a new transaction.
         }
 
         let new_entry = self.is_well_formed(tx_context)?;
 
-        // Anyone can propose a transaction, and a cached transaction is only
-        // removed once its tombstone block is reached. A transaction that is
-        // not valid can never be added to a block, so it is not cached: a
-        // proposer would otherwise fill the cache for free, for example with
-        // transactions that spend an already spent input.
+        // Anyone can propose a transaction. A transaction that is not valid
+        // can never be added to a block, so it is not cached: a proposer would
+        // otherwise fill the cache for free, for example with transactions
+        // that spend an already spent input.
         self.is_valid(new_entry.context.clone())?;
 
         self.store(tx_hash, new_entry);
@@ -217,16 +255,40 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
     /// Remove expired transactions from the cache and return their hashes.
     ///
     /// # Arguments
-    /// * `block_index` - Current block index.
-    fn remove_expired(&self, block_index: u64) -> HashSet<TxHash> {
+    /// * `slot_index` - Index of the current slot.
+    /// * `retention` - Number of slots that an expired transaction is kept for.
+    /// * `active` - Hashes of the transactions that are active.
+    fn remove_expired(
+        &self,
+        slot_index: SlotIndex,
+        retention: u64,
+        active: &[TxHash],
+    ) -> HashSet<TxHash> {
+        let expired_index = slot_index.saturating_sub(retention);
         let mut expired = HashSet::<TxHash>::default();
 
         let mut cache = self.lock_cache();
 
+        for tx_hash in active {
+            if let Some(entry) = cache.get_mut(tx_hash) {
+                entry.last_active = LastActive::SinceLastCall;
+            }
+        }
+
         // find the expired entries and remove them, storing their keys in expired,
         // without destroying or re-allocating the cache
         cache.retain(|key, entry| -> bool {
-            if entry.context().tombstone_block() <= block_index {
+            let is_idle = match entry.last_active {
+                // The transaction is active in this call, so it is not idle,
+                // whatever the retention is. Record this call for it.
+                LastActive::SinceLastCall => {
+                    entry.last_active = LastActive::AtSlot(slot_index);
+                    false
+                }
+                LastActive::AtSlot(last_active) => last_active <= expired_index,
+            };
+
+            if entry.context().tombstone_block() <= expired_index || is_idle {
                 expired.insert(*key);
                 false
             } else {
@@ -806,6 +868,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager
@@ -817,33 +880,258 @@ mod tests {
 
         assert_eq!(tx_manager.num_entries(), 14);
 
+        // All the transactions are active, so only the tombstone block counts.
+        let active: Vec<TxHash> = (10..24).map(|i| TxHash([i as u8; 32])).collect();
+
         {
             // By block index 9, none have expired.
-            let removed = tx_manager.remove_expired(9);
+            let removed = tx_manager.remove_expired(9, 0, &active);
             assert_eq!(removed.len(), 0);
             assert_eq!(tx_manager.num_entries(), 14);
         }
 
         {
             // By block index 10, one has expired.
-            let removed = tx_manager.remove_expired(10);
+            let removed = tx_manager.remove_expired(10, 0, &active);
             assert_eq!(removed.len(), 1);
             assert_eq!(tx_manager.num_entries(), 13);
         }
 
         {
             // By block index 15, some have expired.
-            let removed = tx_manager.remove_expired(15);
+            let removed = tx_manager.remove_expired(15, 0, &active);
             assert_eq!(removed.len(), 5);
             assert_eq!(tx_manager.num_entries(), 8);
         }
 
         {
             // By block index 24, all have expired.
-            let removed = tx_manager.remove_expired(24);
+            let removed = tx_manager.remove_expired(24, 0, &active);
             assert_eq!(removed.len(), 8);
             assert_eq!(tx_manager.num_entries(), 0);
         }
+    }
+
+    /// A cache entry for a transaction with the given hash, that is nowhere
+    /// near its tombstone block.
+    fn cache_entry(tx_hash: TxHash) -> CacheEntry {
+        let context = WellFormedTxContext::new(
+            0,
+            tx_hash,
+            u64::MAX,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        CacheEntry {
+            encrypted_tx: Default::default(),
+            context: Arc::new(context),
+            last_active: LastActive::SinceLastCall,
+        }
+    }
+
+    #[test_with_logger]
+    // A transaction that is no longer active is kept for `retention` slots, and
+    // is then removed.
+    fn test_remove_expired_idle(logger: Logger) {
+        // With a retention of zero, a transaction still survives the call in which
+        // it is active.
+        for (retention, expected_calls_kept) in [(0, 1), (1, 1), (2, 2), (3, 3)] {
+            let tx_manager = TxManagerImpl::new(
+                MockConsensusEnclave::new(),
+                MockUntrustedInterfaces::new(),
+                logger.clone(),
+            );
+            let tx_hash = TxHash([1u8; 32]);
+            // One call per slot.
+            let mut slots = 10..;
+            let mut remove_expired =
+                || tx_manager.remove_expired(slots.next().unwrap(), retention, &[]);
+
+            // Slots pass before the transaction is added.
+            for _ in 0..5 {
+                assert!(remove_expired().is_empty());
+            }
+            tx_manager.store(tx_hash, cache_entry(tx_hash));
+
+            // It is active in the first call after it was added.
+            assert!(remove_expired().is_empty());
+            assert!(tx_manager.contains(&tx_hash));
+
+            for _ in 1..expected_calls_kept {
+                assert!(remove_expired().is_empty());
+                assert!(tx_manager.contains(&tx_hash));
+            }
+
+            let removed = remove_expired();
+            assert_eq!(removed.len(), 1);
+            assert!(removed.contains(&tx_hash));
+            assert_eq!(tx_manager.num_entries(), 0);
+        }
+    }
+
+    #[test_with_logger]
+    // A transaction that is active is not removed. Once it is no longer active,
+    // it is kept for `retention` more slots.
+    fn test_remove_expired_keeps_active_txs(logger: Logger) {
+        for retention in [1, 2, 3] {
+            let tx_manager = TxManagerImpl::new(
+                MockConsensusEnclave::new(),
+                MockUntrustedInterfaces::new(),
+                logger.clone(),
+            );
+            let active = TxHash([1u8; 32]);
+            let idle = TxHash([2u8; 32]);
+            tx_manager.store(active, cache_entry(active));
+            tx_manager.store(idle, cache_entry(idle));
+            // One call per slot.
+            let mut slots = 10..;
+
+            // The transaction that is not active is removed, the other one stays.
+            let num_removed: usize = (0..10)
+                .map(|_| {
+                    tx_manager
+                        .remove_expired(slots.next().unwrap(), retention, &[active])
+                        .len()
+                })
+                .sum();
+            assert_eq!(num_removed, 1);
+            assert!(tx_manager.contains(&active));
+            assert!(!tx_manager.contains(&idle));
+
+            // A hash that is not in the cache is ignored.
+            assert!(tx_manager
+                .remove_expired(slots.next().unwrap(), retention, &[active, idle])
+                .is_empty());
+            assert_eq!(tx_manager.num_entries(), 1);
+
+            // It was last active in the previous call.
+            for _ in 1..retention {
+                assert!(tx_manager
+                    .remove_expired(slots.next().unwrap(), retention, &[])
+                    .is_empty());
+                assert!(tx_manager.contains(&active));
+            }
+            let removed = tx_manager.remove_expired(slots.next().unwrap(), retention, &[]);
+            assert_eq!(removed.len(), 1);
+            assert!(!tx_manager.contains(&active));
+        }
+    }
+
+    #[test_with_logger]
+    // The retention is counted in slots, whatever the number of calls is.
+    fn test_remove_expired_idle_is_by_slot(logger: Logger) {
+        let tx_manager = TxManagerImpl::new(
+            MockConsensusEnclave::new(),
+            MockUntrustedInterfaces::new(),
+            logger,
+        );
+        let retention = 2;
+
+        // The transaction is active in slot 10.
+        let tx_hash = TxHash([1u8; 32]);
+        tx_manager.store(tx_hash, cache_entry(tx_hash));
+        assert!(tx_manager.remove_expired(10, retention, &[]).is_empty());
+
+        // More calls for the same slot, and for the next one, keep it.
+        for slot_index in [10, 10, 10, 11, 11, 11] {
+            assert!(tx_manager
+                .remove_expired(slot_index, retention, &[])
+                .is_empty());
+        }
+        assert!(tx_manager.contains(&tx_hash));
+
+        // It is removed two slots after it was last active.
+        assert_eq!(tx_manager.remove_expired(12, retention, &[]).len(), 1);
+        assert!(!tx_manager.contains(&tx_hash));
+
+        // When slots are skipped, a single call removes it.
+        tx_manager.store(tx_hash, cache_entry(tx_hash));
+        assert!(tx_manager.remove_expired(20, retention, &[]).is_empty());
+        assert_eq!(tx_manager.remove_expired(1000, retention, &[]).len(), 1);
+        assert_eq!(tx_manager.num_entries(), 0);
+    }
+
+    #[test_with_logger]
+    // Proposing a cached transaction again marks it as active: it is not removed
+    // before the proposer had the chance to submit it to consensus.
+    fn test_insert_proposed_marks_cached_tx_as_active(logger: Logger) {
+        let tx_context = TxContext::default();
+        let tx_hash = tx_context.tx_hash;
+
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        mock_untrusted.expect_is_valid().return_const(Ok(()));
+
+        let tx_manager = TxManagerImpl::new(MockConsensusEnclave::new(), mock_untrusted, logger);
+        let retention = 1;
+
+        // The transaction was last active in slot 10, and is about to be removed.
+        tx_manager.store(tx_hash, cache_entry(tx_hash));
+        assert!(tx_manager.remove_expired(10, retention, &[]).is_empty());
+
+        // It is proposed again, so the next call keeps it...
+        assert!(tx_manager.insert_proposed(tx_context).is_ok());
+        assert!(tx_manager.remove_expired(11, retention, &[]).is_empty());
+        assert!(tx_manager.contains(&tx_hash));
+
+        // ...and it is removed by the call after that.
+        assert_eq!(tx_manager.remove_expired(12, retention, &[]).len(), 1);
+        assert!(!tx_manager.contains(&tx_hash));
+    }
+
+    #[test_with_logger]
+    // A cached transaction that is removed while it is being validated is added to
+    // the cache again: a proposed transaction that is accepted is always cached.
+    fn test_insert_proposed_tx_removed_while_validated(logger: Logger) {
+        let tx_context = TxContext::default();
+        let tx_hash = tx_context.tx_hash;
+
+        // Gives the validity check access to the cache.
+        type Cache = Arc<Mutex<HashMap<TxHash, CacheEntry>>>;
+        let cache: Arc<Mutex<Option<Cache>>> = Arc::new(Mutex::new(None));
+
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        let mut seq = Sequence::new();
+        {
+            // The cached transaction is removed while it is being validated.
+            let cache = cache.clone();
+            mock_untrusted
+                .expect_is_valid()
+                .times(1)
+                .in_sequence(&mut seq)
+                .returning(move |_context| {
+                    let cache = cache.lock().unwrap();
+                    cache.as_ref().unwrap().lock().unwrap().clear();
+                    Ok(())
+                });
+        }
+
+        // It then goes through the checks of a new transaction.
+        mock_untrusted
+            .expect_well_formed_check()
+            .times(1)
+            .in_sequence(&mut seq)
+            .return_const(Ok((0, vec![])));
+        mock_untrusted
+            .expect_is_valid()
+            .times(1)
+            .in_sequence(&mut seq)
+            .return_const(Ok(()));
+
+        let mut mock_enclave = MockConsensusEnclave::new();
+        mock_enclave
+            .expect_tx_is_well_formed()
+            .times(1)
+            .return_const(Ok(well_formed(tx_hash)));
+
+        let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
+        *cache.lock().unwrap() = Some(tx_manager.cache.clone());
+
+        tx_manager.store(tx_hash, cache_entry(tx_hash));
+
+        assert!(tx_manager.insert_proposed(tx_context).is_ok());
+        assert!(tx_manager.contains(&tx_hash));
+        assert!(tx_manager.get_encrypted_tx(&tx_hash).is_some());
     }
 
     #[test_with_logger]
@@ -868,6 +1156,7 @@ mod tests {
         let cache_entry = CacheEntry {
             encrypted_tx: Default::default(),
             context: Arc::new(Default::default()),
+            last_active: LastActive::SinceLastCall,
         };
         tx_manager
             .cache
@@ -920,6 +1209,7 @@ mod tests {
         let cache_entry = CacheEntry {
             encrypted_tx: Default::default(),
             context: Arc::new(Default::default()),
+            last_active: LastActive::SinceLastCall,
         };
         tx_manager
             .cache
@@ -964,6 +1254,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager
@@ -1007,6 +1298,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager
@@ -1047,6 +1339,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: WellFormedEncryptedTx(tx_hash.to_vec()),
                 context: Arc::new(Default::default()),
+                last_active: LastActive::SinceLastCall,
             };
             tx_manager.lock_cache().insert(*tx_hash, cache_entry);
         }
@@ -1088,6 +1381,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(Default::default()),
+                last_active: LastActive::SinceLastCall,
             };
             tx_manager.lock_cache().insert(*tx_hash, cache_entry);
         }
@@ -1137,6 +1431,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager
@@ -1201,6 +1496,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager
@@ -1231,6 +1527,7 @@ mod tests {
         let cache_entry = CacheEntry {
             encrypted_tx: WellFormedEncryptedTx(vec![1, 2, 3]),
             context: Default::default(),
+            last_active: LastActive::SinceLastCall,
         };
 
         let tx_hash = TxHash([1u8; 32]);
@@ -1275,6 +1572,7 @@ mod tests {
             let cache_entry = CacheEntry {
                 encrypted_tx: Default::default(),
                 context: Arc::new(context.clone()),
+                last_active: LastActive::SinceLastCall,
             };
 
             tx_manager

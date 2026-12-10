@@ -595,12 +595,31 @@ impl<
         };
 
         // Purge transactions that can no longer be processed based on their tombstone
-        // block.
+        // block, and transactions that this node no longer refers to.
         let max_externalized_slots = self.scp_node.max_externalized_slots() as u64;
         let expired_block_index = self
             .current_slot_index
             .saturating_sub(max_externalized_slots);
-        let purged_hashes = self.tx_manager.remove_expired(expired_block_index);
+        // The transactions that are still active: the pending values, and the
+        // values that were just externalized.
+        //
+        // Some pending values were made invalid by this block and are dropped
+        // below. They still count as active here, because peers that have not
+        // completed this slot may fetch them from this node.
+        let active: Vec<TxHash> = self
+            .pending_values
+            .iter()
+            .chain(&externalized)
+            .filter_map(|value| match value {
+                ConsensusValue::TxHash(tx_hash) => Some(*tx_hash),
+                ConsensusValue::MintConfigTx(_) | ConsensusValue::MintTx(_) => None,
+            })
+            .collect();
+        let purged_hashes = self.tx_manager.remove_expired(
+            self.current_slot_index,
+            max_externalized_slots,
+            &active,
+        );
         let pending_values_len_before_purge = self.pending_values.len();
 
         self.pending_values.retain(|value| match value {
@@ -1567,6 +1586,209 @@ mod tests {
         worker.need_nominate = true;
 
         worker.propose_pending_values();
+    }
+
+    #[test_with_logger]
+    // Cached transactions that this node no longer refers to are removed when a
+    // slot completes, `max_externalized_slots` slots after they were last active.
+    fn test_complete_current_slot_removes_idle_txs(logger: Logger) {
+        // What is cached after each of four slots, of `first`, `winner`, `loser`,
+        // `fetched`, `third` and `fourth`.
+        let expected_cached = [
+            (
+                1,
+                [
+                    // The first slot externalizes `first`. Nothing is removed:
+                    // all the transactions were active during this slot.
+                    [true, true, true, true, true, true],
+                    // The second slot externalizes `winner`, which makes `loser`
+                    // invalid. The transactions that were last active during
+                    // the first slot are removed. `loser` was a pending value
+                    // during this slot, so it is kept.
+                    [false, true, true, false, true, true],
+                    // The third slot externalizes `third`. The transactions that
+                    // were last active during the second slot are removed.
+                    [false, false, false, false, true, true],
+                    // The fourth slot externalizes `fourth`, and `third` is
+                    // removed.
+                    [false, false, false, false, false, true],
+                ],
+            ),
+            // The same, one slot later.
+            (
+                2,
+                [
+                    [true, true, true, true, true, true],
+                    [true, true, true, true, true, true],
+                    [false, true, true, false, true, true],
+                    [false, false, false, false, true, true],
+                ],
+            ),
+        ];
+
+        for (max_externalized_slots, expected_cached) in expected_cached {
+            complete_slots_and_check_cached(
+                max_externalized_slots,
+                expected_cached,
+                logger.clone(),
+            );
+        }
+    }
+
+    /// Completes four slots, and checks which transactions are cached after
+    /// each of them.
+    fn complete_slots_and_check_cached(
+        max_externalized_slots: usize,
+        expected_cached: [[bool; 6]; 4],
+        logger: Logger,
+    ) {
+        let mut rng: StdRng = SeedableRng::from_seed([78u8; 32]);
+        let block_version = BlockVersion::MAX;
+        let sender = AccountKey::random(&mut rng);
+        let mut ledger = create_ledger();
+        let n_blocks = 1;
+        initialize_ledger(block_version, &mut ledger, n_blocks, &sender, &mut rng);
+
+        let origin_block_contents = ledger.get_block_contents(0).unwrap();
+
+        // Creates a transaction that spends one of the origin block's outputs.
+        let mut create_tx = |output_index: usize| {
+            create_transaction(
+                block_version,
+                &ledger,
+                &origin_block_contents.outputs[output_index],
+                &sender,
+                &AccountKey::random(&mut rng).default_subaddress(),
+                n_blocks + 10,
+                &mut rng,
+            )
+        };
+
+        // Two transactions that spend the same output, of which the first is
+        // externalized.
+        let winner = create_tx(0);
+        let loser = create_tx(0);
+        // A transaction that consensus referred to, and that this node did not
+        // propose.
+        let fetched = create_tx(1);
+        // Transactions that are externalized by the slots before and after the one
+        // that externalizes `winner`.
+        let first = create_tx(2);
+        let third = create_tx(3);
+        let fourth = create_tx(4);
+
+        let (local_node_id, _local_node_uri, msg_signer_key) = get_local_node_config(11);
+
+        // Local node's quorum set.
+        let peers = get_peers(&[22, 33], &mut rng);
+        let quorum_set =
+            QuorumSet::new_with_node_ids(2, vec![peers[0].id.clone(), peers[1].id.clone()]);
+
+        let (
+            _enclave,
+            mut scp_node,
+            _ledger,
+            mut ledger_sync,
+            _tx_manager,
+            mut mint_tx_manager,
+            broadcast,
+        ) = get_mocks(&local_node_id, &quorum_set, n_blocks);
+        let enclave = ConsensusServiceMockEnclave::default();
+
+        let tx_manager = Arc::new(TxManagerImpl::new(
+            enclave.clone(),
+            DefaultTxManagerUntrustedInterfaces::new(ledger.clone()),
+            logger.clone(),
+        ));
+
+        let [first, winner, loser, fetched, third, fourth] =
+            [first, winner, loser, fetched, third, fourth].map(|tx| {
+                tx_manager
+                    .insert(ConsensusServiceMockEnclave::tx_to_tx_context(&tx))
+                    .unwrap()
+            });
+
+        mint_tx_manager
+            .expect_mint_txs_with_config()
+            .returning(|_| Ok(vec![]));
+
+        // Each slot externalizes one transaction.
+        let first_slot_index = ledger.num_blocks().unwrap();
+        ledger_sync.expect_is_behind().return_const(false);
+        scp_node
+            .expect_max_externalized_slots()
+            .return_const(max_externalized_slots);
+        scp_node.expect_propose_values().returning(|_| Ok(None));
+        scp_node.expect_process_timeouts().return_const(Vec::new());
+        scp_node
+            .expect_get_externalized_values()
+            .returning(move |slot_index| {
+                let externalized = [first, winner, third, fourth];
+                externalized
+                    .get((slot_index - first_slot_index) as usize)
+                    .map(|tx_hash| vec![ConsensusValue::TxHash(*tx_hash)])
+            });
+        scp_node
+            .expect_get_current_slot_metrics()
+            .returning(|| SlotMetrics {
+                phase: Phase::Externalize,
+                num_voted_nominated: 0,
+                num_accepted_nominated: 0,
+                num_confirmed_nominated: 0,
+                cur_nomination_round: 0,
+                bN: 0,
+            });
+
+        let connection_manager = get_connection_manager(&local_node_id, &peers, &logger);
+        let (task_sender, task_receiver) = get_channel();
+
+        let mut worker = ByzantineLedgerWorker::new(
+            enclave,
+            Box::new(scp_node),
+            msg_signer_key,
+            ledger.clone(),
+            ledger_sync,
+            connection_manager,
+            tx_manager.clone(),
+            Arc::new(mint_tx_manager),
+            Arc::new(Mutex::new(broadcast)),
+            task_receiver,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(Option::<ConsensusMsg>::None)),
+            logger,
+        );
+
+        // All the transactions are pending values, except for the fetched one.
+        task_sender
+            .send(TaskMessage::Values(
+                Some(Instant::now()),
+                [first, winner, loser, third, fourth]
+                    .map(ConsensusValue::TxHash)
+                    .to_vec(),
+            ))
+            .unwrap();
+
+        let cached = |tx_hashes: &[TxHash]| -> Vec<bool> {
+            tx_hashes
+                .iter()
+                .map(|tx_hash| tx_manager.contains(tx_hash))
+                .collect()
+        };
+        let all = [first, winner, loser, fetched, third, fourth];
+
+        // The slots externalize `first`, `winner`, `third` and `fourth`. `winner`
+        // makes `loser` invalid.
+        let expected_num_pending = [4, 2, 1, 0];
+        for (i, expected_cached) in expected_cached.iter().enumerate() {
+            worker.tick();
+            assert_eq!(
+                ledger.num_blocks().unwrap(),
+                first_slot_index + 1 + i as u64
+            );
+            assert_eq!(worker.pending_values.len(), expected_num_pending[i]);
+            assert_eq!(cached(&all), expected_cached);
+        }
     }
 
     #[test_with_logger]
