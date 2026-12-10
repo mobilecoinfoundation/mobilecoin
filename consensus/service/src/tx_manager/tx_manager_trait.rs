@@ -4,6 +4,7 @@ use crate::tx_manager::TxManagerResult;
 use mc_attest_enclave_api::{EnclaveMessage, PeerSession};
 use mc_common::HashSet;
 use mc_consensus_enclave::{TxContext, WellFormedEncryptedTx};
+use mc_consensus_scp::SlotIndex;
 use mc_transaction_core::tx::{TxHash, TxOutMembershipProof};
 
 #[cfg(test)]
@@ -29,9 +30,25 @@ pub trait TxManager: Send {
 
     /// Remove expired transactions from the cache and return their hashes.
     ///
+    /// This is meant to be called when a slot ends. A transaction is active in
+    /// a call if the call lists it in `active`, or if it was added to the
+    /// cache or proposed again (see `insert_proposed`) since the previous
+    /// call. A call removes a transaction if either of these holds:
+    /// * Its tombstone block is at or before `slot_index - retention`.
+    /// * It is idle: it is not active in this call, and the last call in which
+    ///   it was active had a slot index at or before `slot_index - retention`.
+    ///
     /// # Arguments
-    /// * `block_index` - Current block index.
-    fn remove_expired(&self, block_index: u64) -> HashSet<TxHash>;
+    /// * `slot_index` - Index of the current slot.
+    /// * `retention` - Number of slots that an expired transaction is kept for.
+    /// * `active` - Hashes of the transactions that the caller still refers to.
+    ///   Listing a transaction does not keep it past its tombstone block.
+    fn remove_expired(
+        &self,
+        slot_index: SlotIndex,
+        retention: u64,
+        active: &[TxHash],
+    ) -> HashSet<TxHash>;
 
     /// Returns true if the cache contains the corresponding transaction.
     fn contains(&self, tx_hash: &TxHash) -> bool;
