@@ -476,7 +476,7 @@ jobs:
 
   fog-conformance-tests:
     runs-on: mcf-dev-large-x64
-    container: mobilecoin/rust-sgx:v24.4.4
+    container: mobilecoin/fat-sgx-builder:v24.4.4
     services:
       postgres:
         image: postgres
@@ -541,7 +541,7 @@ jobs:
   # sample keys and sample ledger
   minting-and-burning-tests:
     runs-on: mcf-dev-large-x64
-    container: mobilecoin/rust-sgx:v24.4.4
+    container: mobilecoin/fat-sgx-builder:v24.4.4
     services:
       postgres:
         image: postgres
