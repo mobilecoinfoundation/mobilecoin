@@ -14,7 +14,7 @@ on:
       minimum_enclave_version:
         description: 'Minimum compatible enclave version for mobilecoind'
         required: true
-        default: 'v6.0.0'
+        default: 'v7.0.0'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.chain_id }}
@@ -39,7 +39,7 @@ jobs:
   build-rust-binaries:
     runs-on: mcf-dev-large-x64
     container:
-      image: mobilecoin/rust-sgx:v24.4.3
+      image: mobilecoin/rust-sgx:v24.4.4
     outputs:
       consensus_mrenclave: ${{ steps.build.outputs.consensus_mrenclave }}
       consensus_mrsigner: ${{ steps.build.outputs.consensus_mrsigner }}
