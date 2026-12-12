@@ -154,7 +154,11 @@ impl PeerApiService {
         for tx_context in tx_contexts {
             let tx_hash = tx_context.tx_hash;
 
-            match self.tx_manager.insert(tx_context) {
+            // Only cache the transaction if it is valid w.r.t. the local ledger.
+            // Not caching it is safe: if a consensus message from a peer later
+            // names this transaction, the worker fetches it from that peer at that
+            // point (see `fetch_missing_txs`).
+            match self.tx_manager.insert_proposed(tx_context) {
                 Ok(tx_hash) => {
                     // Submit for consideration in next SCP slot.
                     (*self.scp_client_value_sender)(
@@ -424,6 +428,7 @@ mod tests {
     use mc_consensus_api::consensus_peer::{
         create_consensus_peer_api, ConsensusMsg, ConsensusPeerApiClient,
     };
+    use mc_consensus_enclave::TxContext;
     use mc_consensus_enclave_mock::MockConsensusEnclave;
     use mc_consensus_scp::{
         msg::{NominatePayload, Topic::Nominate},
@@ -431,6 +436,7 @@ mod tests {
     };
     use mc_crypto_keys::{Ed25519Pair, Ed25519Private};
     use mc_ledger_db::MockLedger;
+    use mc_transaction_core::validation::TransactionValidationError;
     use mc_util_from_random::FromRandom;
     use rand::{rngs::StdRng, SeedableRng};
     use std::sync::Mutex;
@@ -855,9 +861,87 @@ mod tests {
         assert_eq!(received[1].consensus_msg.as_ref(), &valid);
     }
 
+    #[test_with_logger]
+    // A proposed transaction that is well-formed and valid is cached and submitted
+    // to consensus. One that is not is neither cached nor submitted.
+    fn test_tx_propose_only_submits_valid_txs(logger: Logger) {
+        let mut rng: StdRng = SeedableRng::from_seed([97u8; 32]);
+        let (mut consensus_enclave, mut ledger, mut tx_manager) = get_mocks();
+
+        // The enclave decrypts a message that contains two transactions.
+        let valid_tx_hash = TxHash([1u8; 32]);
+        let invalid_tx_hash = TxHash([2u8; 32]);
+        let tx_contexts: Vec<_> = [valid_tx_hash, invalid_tx_hash]
+            .into_iter()
+            .map(|tx_hash| TxContext {
+                tx_hash,
+                ..Default::default()
+            })
+            .collect();
+        consensus_enclave
+            .expect_peer_tx_propose()
+            .times(1)
+            .return_const(Ok(tx_contexts));
+
+        let num_blocks = 5;
+        ledger.expect_num_blocks().return_const(Ok(num_blocks));
+
+        // Proposed transactions are only cached if they are valid. The tx manager
+        // refuses the second one.
+        tx_manager
+            .expect_insert_proposed()
+            .times(2)
+            .returning(move |tx_context| {
+                if tx_context.tx_hash == valid_tx_hash {
+                    Ok(valid_tx_hash)
+                } else {
+                    Err(TxManagerError::TransactionValidation(
+                        TransactionValidationError::ContainsSpentKeyImage,
+                    ))
+                }
+            });
+
+        // Records the values that are submitted to consensus.
+        let submitted_values = Arc::new(Mutex::new(Vec::new()));
+        let scp_client_value_sender = {
+            let submitted_values = submitted_values.clone();
+            Arc::new(
+                move |value: ConsensusValue,
+                      _node_id: Option<&NodeID>,
+                      _responder_id: Option<&ResponderId>| {
+                    submitted_values.lock().unwrap().push(value);
+                },
+            )
+        };
+
+        let signer_key = Ed25519Pair::from(Ed25519Private::from_random(&mut rng));
+        let known_responder_ids = vec![ResponderId("A:port".to_owned())];
+
+        let mut instance = PeerApiService::new(
+            Arc::new(consensus_enclave),
+            Arc::new(ledger),
+            Arc::new(tx_manager),
+            get_incoming_consensus_msgs_sender_ok(),
+            scp_client_value_sender,
+            get_fetch_latest_msg_fn(),
+            known_responder_ids.clone(),
+            get_consensus_msg_verifier(known_responder_ids[0].clone(), &signer_key),
+            logger.clone(),
+        );
+
+        assert_eq!(
+            instance
+                .handle_tx_propose(EnclaveMessage::default(), &logger)
+                .unwrap(),
+            num_blocks
+        );
+        assert_eq!(
+            *submitted_values.lock().unwrap(),
+            vec![ConsensusValue::TxHash(valid_tx_hash)]
+        );
+    }
+
     // TODO: fetch_latest_msg
 
     // TODO: fetch_txs
-
-    // TODO: peer_tx_propose
 }
