@@ -206,10 +206,12 @@ class Node:
         # URIs for all additional nodes in the network, in case they appear in our quorum set
         peer_names = [peer.name for peer in self.peers]
         known_peers = [node.peer_uri() for node in network.nodes if node.name not in peer_names and node.name != self.name]
-        tx_source_urls = [f'file://{node.ledger_distribution_dir}' for node in network.nodes if node.name in peer_names]
+        # Transaction sources, keyed by the responder id of the peer whose ledger they hold
+        tx_source_urls = {f'localhost:{node.peer_port}': f'file://{node.ledger_distribution_dir}' for node in network.nodes if node.name in peer_names}
 
         # Our quorum set and associated JSON
         quorum_set = {
+            'version': 2,
             'quorum_set': self.quorum_set.resolve_to_json(nodes_by_name),
             'broadcast_peers': peer_uris,
             'known_peers': known_peers,

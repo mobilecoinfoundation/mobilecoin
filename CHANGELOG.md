@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 The crates in this repository do not adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) at this time.
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** the consensus service network configuration file (`network.toml`/`network.json`) now requires `version = 2`, and `tx_source_urls` is a table keyed by peer responder ID instead of a list. Files in the earlier format are rejected, and earlier releases cannot read the new format, so the file has to be replaced together with the node upgrade. See the [consensus service README](consensus/service/README.md) for how to convert a file.
+
 ## [7.3.0]
 
 - Preserve validator keys in ledger-sync quorum checks ([#4135])

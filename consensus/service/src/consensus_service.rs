@@ -538,7 +538,7 @@ impl<
                 self.mint_tx_manager.clone(),
                 self.broadcaster.clone(),
                 self.config.msg_signer_key.clone(),
-                self.network.tx_source_urls.clone(),
+                self.network.tx_source_urls(),
                 self.config.scp_debug_dump.clone(),
                 self.logger.clone(),
             ))

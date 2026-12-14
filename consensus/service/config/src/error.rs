@@ -73,6 +73,18 @@ pub enum Error {
     /// Missing tx_source_urls
     MissingTxSourceUrls,
 
+    /// Network configuration has no `version` field: this version requires the
+    /// version {0} format, see the consensus service README for how to migrate
+    MissingNetworkConfigVersion(u32),
+
+    /// Unsupported network configuration version {0}: this version requires the
+    /// version {1} format, see the consensus service README for how to migrate
+    UnsupportedNetworkConfigVersion(u32, u32),
+
+    /// tx_source_urls contains an entry for {0}, which is not one of the
+    /// configured broadcast_peers or known_peers
+    UnknownTxSourcePeer(ResponderId),
+
     /// Missing governors_signature configuration key
     MissingGovernorsSignature,
 

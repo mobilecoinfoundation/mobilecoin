@@ -77,6 +77,7 @@ metadata:
 data:
   network.json: |-
     {
+      "version": 2,
       "broadcast_peers": [
       ],
       "quorum_set": {
@@ -88,8 +89,9 @@ data:
         ],
         "threshold": 7
       },
-      "tx_source_urls": [
-      ]
+      "tx_source_urls": {
+        "<peer responder id>": "<url of that peer's ledger archive>"
+      }
     }
 ```
 

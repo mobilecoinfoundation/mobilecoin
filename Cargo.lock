@@ -4356,6 +4356,7 @@ dependencies = [
 name = "mc-consensus-service-config"
 version = "7.3.0"
 dependencies = [
+ "assert_matches",
  "base64 0.23.1",
  "clap 4.6.7",
  "displaydoc",
@@ -4377,6 +4378,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "toml 1.1.6+spec-1.1.0",
+ "yare",
 ]
 
 [[package]]
