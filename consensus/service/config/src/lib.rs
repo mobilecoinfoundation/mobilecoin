@@ -143,14 +143,12 @@ impl Config {
     /// Get the network configuration by loading the network.toml/json file.
     /// This will panic if the configuration is invalid.
     pub fn network(&self) -> NetworkConfig {
-        NetworkConfig::load_from_path(&self.network_path, &self.peer_responder_id).unwrap_or_else(
-            |err| {
-                panic!(
-                    "Failed loading network configuration from {:?}: {err}",
-                    self.network_path,
-                )
-            },
-        )
+        NetworkConfig::load_from_path(&self.network_path, &self.node_id()).unwrap_or_else(|err| {
+            panic!(
+                "Failed loading network configuration from {:?}: {err}",
+                self.network_path,
+            )
+        })
     }
 
     /// Get the tokens configuration from a file, if provided, or the default

@@ -141,6 +141,23 @@ Follow the steps below:
     - `version` is required and must be `2`.
     - `tx_source_urls` maps the responder ID of a peer (the `host:port` of its entry in `broadcast_peers` or `known_peers`) to the URL of that peer's ledger archive. Each key has to be one of the configured peers, and each peer has at most one URL. To use an archive of a node you do not broadcast to, list that node in `known_peers`.
 
+    Sharing one file between nodes: the file may list the node that loads it, so all the nodes of a network can be given the same file. A node recognises its own entry by its `--peer-responder-id` and its message signing key, and takes itself out of what it loaded:
+
+    - It removes itself from `broadcast_peers`, `known_peers` and `tx_source_urls`.
+    - It removes itself from each quorum set it is a member of and lowers the threshold of that set by one, because its own vote is a given. Quorum sets it is not a member of keep their threshold.
+
+    This means thresholds in a shared file count the node's own vote. Three nodes that each need one of the other two to agree share a single quorum set with a threshold of 2:
+    ```
+    quorum_set = { threshold = 2, members = [
+        { type = "Node", args = "peer1.test.mobilecoin.com:443" },
+        { type = "Node", args = "peer2.test.mobilecoin.com:443" },
+        { type = "Node", args = "peer3.test.mobilecoin.com:443" },
+    ] }
+    ```
+    Each node then runs with a threshold of 1 over the other two. A file that does not list the node that loads it is used as it is, so a file written for one node keeps its meaning.
+
+    The node refuses to start if the file lists its responder ID with a `consensus-msg-key` that is not its own, or lists its key under another responder ID.
+
     Migrating a network file from before version 2: earlier releases used a file without a `version` field. That format is no longer accepted, and earlier releases cannot read a version 2 file, so replace the file at the same time as you upgrade the node. To convert a file, add `version = 2` (`"version": 2` in JSON), and turn the `tx_source_urls` list into a table (an object in JSON) that names the peer each URL belongs to, as in the example above.
 
 #### Run

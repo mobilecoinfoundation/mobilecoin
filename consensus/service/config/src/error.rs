@@ -67,8 +67,17 @@ pub enum Error {
     /// Duplicate responder id in network configuration: {0}
     DuplicateResponderId(ResponderId),
 
-    /// Known peers should not contain our peer responder id ({0})
-    KnownPeersContainsSelf(ResponderId),
+    /// The network configuration lists {0}, which is our peer responder id,
+    /// with a consensus-msg-key that is not our message signing key
+    LocalNodeKeyMismatch(ResponderId),
+
+    /// The network configuration lists our message signing key under {0},
+    /// which is not our peer responder id
+    LocalNodeResponderIdMismatch(ResponderId),
+
+    /// Invalid quorum set in network configuration: a threshold is larger than
+    /// the number of members in its set
+    InvalidQuorumSet,
 
     /// Missing tx_source_urls
     MissingTxSourceUrls,

@@ -8,6 +8,10 @@ The crates in this repository do not adhere to [Semantic Versioning](https://sem
 
 ## Unreleased
 
+### Added
+
+- The consensus service network configuration file may list the node that loads it, so that all the nodes of a network can share one file. A node removes itself from `broadcast_peers`, `known_peers` and `tx_source_urls`, and from each quorum set it is a member of, lowering the threshold of that set by one. A file that does not list the node is used as before. See the [consensus service README](consensus/service/README.md).
+
 ### Changed
 
 - **Breaking:** the consensus service network configuration file (`network.toml`/`network.json`) now requires `version = 2`, and `tx_source_urls` is a table keyed by peer responder ID instead of a list. Files in the earlier format are rejected, and earlier releases cannot read the new format, so the file has to be replaced together with the node upgrade. See the [consensus service README](consensus/service/README.md) for how to convert a file.
