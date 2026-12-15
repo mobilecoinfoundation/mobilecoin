@@ -65,9 +65,9 @@ data:
 ```
 __Network Config__
 
-Network Config is unique for each node and contains the list of all _other_ peers and their message public keys.
+Network Config can be the same for every node. It lists all the peers of the network and their message public keys, and may include the node itself: a node takes itself out of the peers, the quorum set and `tx_source_urls`, and lowers the threshold of each quorum set it was a member of by one. So for nodes that each need 7 of the 9 others to agree, list all 10 with a threshold of 8.
 
-The name should be prefixed with the name of the helm release (`consensus-node-1`).
+Each node still needs its own ConfigMap, even when the content is the same. The name should be prefixed with the name of the helm release (`consensus-node-1`).
 
 ```yaml
 apiVersion: v1
@@ -79,21 +79,24 @@ data:
     {
       "version": 2,
       "broadcast_peers": [
+        "mcp://<peer hostname>:443/?consensus-msg-key=<message public key>"
       ],
       "quorum_set": {
         "members": [
           {
-            "args": "",
+            "args": "<peer responder id>",
             "type": "Node"
-          },
+          }
         ],
-        "threshold": 7
+        "threshold": 8
       },
       "tx_source_urls": {
         "<peer responder id>": "<url of that peer's ledger archive>"
       }
     }
 ```
+
+A peer responder id is the `<peer hostname>:443` of that peer's entry in `broadcast_peers`. For the node itself, it has to match the chart's `node.config.peerHostname`.
 
 ### Helm chart
 

@@ -574,19 +574,17 @@ class Network:
 
         if network_type == 'dense5':
             #  5 node interconnected network requiring 4 out of 5  nodes.
-            num_nodes = 5
-            for i in range(num_nodes):
-                other_nodes = [str(j) for j in range(num_nodes) if i != j]
-                peers = [Peer(p) for p in other_nodes]
-                self.add_node(str(i), peers, QuorumSet(3, other_nodes))
+            #  All nodes get the same network configuration, which lists every node, itself included.
+            all_nodes = [str(i) for i in range(5)]
+            for name in all_nodes:
+                self.add_node(name, [Peer(p) for p in all_nodes], QuorumSet(4, all_nodes))
 
         elif network_type == 'dense3':
             #  3 node interconnected network requiring 2 out of 3 nodes.
-            num_nodes = 3
-            for i in range(num_nodes):
-                other_nodes = [str(j) for j in range(num_nodes) if i != j]
-                peers = [Peer(p) for p in other_nodes]
-                self.add_node(str(i), peers, QuorumSet(1, other_nodes))
+            #  All nodes get the same network configuration, which lists every node, itself included.
+            all_nodes = [str(i) for i in range(3)]
+            for name in all_nodes:
+                self.add_node(name, [Peer(p) for p in all_nodes], QuorumSet(2, all_nodes))
 
         elif network_type == 'a-b-c':
             # 3 nodes, where all 3 are required but node `a` and `c` are not peered together.
