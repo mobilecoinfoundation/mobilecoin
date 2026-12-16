@@ -10,7 +10,7 @@ mod tokens;
 
 pub use crate::{
     error::Error,
-    network::NetworkConfig,
+    network::{NetworkConfig, NETWORK_CONFIG_VERSION},
     signer_identity::{Error as SignerIdentityError, SignerIdentity, SignerIdentityMap},
     tokens::TokensConfig,
 };
@@ -57,6 +57,8 @@ pub struct Config {
     pub msg_signer_key: Arc<Ed25519Pair>,
 
     /// The location for the network.toml/json configuration file.
+    ///
+    /// The file must be in the version 2 format (see `NETWORK_CONFIG_VERSION`).
     #[clap(long = "network", env = "MC_NETWORK")]
     pub network_path: PathBuf,
 
@@ -142,9 +144,9 @@ impl Config {
     /// This will panic if the configuration is invalid.
     pub fn network(&self) -> NetworkConfig {
         NetworkConfig::load_from_path(&self.network_path, &self.peer_responder_id).unwrap_or_else(
-            |_| {
+            |err| {
                 panic!(
-                    "Failed loading network configuration from {:?}",
+                    "Failed loading network configuration from {:?}: {err}",
                     self.network_path,
                 )
             },

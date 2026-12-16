@@ -113,6 +113,8 @@ Follow the steps below:
 
     For example, put this inside `/etc/mc-network.toml`:
     ```
+    version = 2
+
     broadcast_peers = [
         "mcp://peer1.test.mobilecoin.com:443/?consensus-msg-key=MCowBQYDK2VwAyEA-21ShHmvuuynH7EcIgkdH2dWxCojgnWYbHxLrRseQ1s=",
         "mcp://peer2.test.mobilecoin.com:443/?consensus-msg-key=MCowBQYDK2VwAyEA0MaP19zCG3C87t98UOemqip3R9hmmaPmcSFAaehPQzQ=",
@@ -130,11 +132,16 @@ Follow the steps below:
         { type = "Node", args = "peer2.test.mobilecoin.com:443" },
     ] }
 
-    tx_source_urls = [
-        "https://s3-us-west-1.amazonaws.com/mobilecoin.chain/node1.test.mobilecoin.com/",
-        "https://s3-us-west-1.amazonaws.com/mobilecoin.chain/node2.test.mobilecoin.com/",
-    ]
+    # In TOML this table has to come after the keys above.
+    [tx_source_urls]
+    "peer1.test.mobilecoin.com:443" = "https://s3-us-west-1.amazonaws.com/mobilecoin.chain/node1.test.mobilecoin.com/"
+    "peer2.test.mobilecoin.com:443" = "https://s3-us-west-1.amazonaws.com/mobilecoin.chain/node2.test.mobilecoin.com/"
     ```
+
+    - `version` is required and must be `2`.
+    - `tx_source_urls` maps the responder ID of a peer (the `host:port` of its entry in `broadcast_peers` or `known_peers`) to the URL of that peer's ledger archive. Each key has to be one of the configured peers, and each peer has at most one URL. To use an archive of a node you do not broadcast to, list that node in `known_peers`.
+
+    Migrating a network file from before version 2: earlier releases used a file without a `version` field. That format is no longer accepted, and earlier releases cannot read a version 2 file, so replace the file at the same time as you upgrade the node. To convert a file, add `version = 2` (`"version": 2` in JSON), and turn the `tx_source_urls` list into a table (an object in JSON) that names the peer each URL belongs to, as in the example above.
 
 #### Run
 

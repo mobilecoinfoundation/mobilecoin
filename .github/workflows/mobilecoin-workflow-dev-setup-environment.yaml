@@ -470,6 +470,7 @@ jobs:
         mkdir -p "${VALUES_BASE_PATH}/consensus-node-1-network-config"
         cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-1-network-config/network.json"
         {
+          "version": 2,
           "broadcast_peers": [
             "mcp://${P2}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE2}",
             "mcp://${P3}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE3}"
@@ -487,10 +488,10 @@ jobs:
             ],
             "threshold": 1
           },
-          "tx_source_urls": [
-            "https://${TX_BASE}/${TX_BUCKET}/${N2}/",
-            "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
-          ]
+          "tx_source_urls": {
+            "${P2}:443": "https://${TX_BASE}/${TX_BUCKET}/${N2}/",
+            "${P3}:443": "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
+          }
         }
         EOF
 
@@ -510,6 +511,7 @@ jobs:
         mkdir -p "${VALUES_BASE_PATH}/consensus-node-2-network-config"
         cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-2-network-config/network.json"
         {
+          "version": 2,
           "broadcast_peers": [
             "mcp://${P1}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE1}",
             "mcp://${P3}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE3}"
@@ -527,10 +529,10 @@ jobs:
             ],
             "threshold": 1
           },
-          "tx_source_urls": [
-            "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
-            "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
-          ]
+          "tx_source_urls": {
+            "${P1}:443": "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
+            "${P3}:443": "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
+          }
         }
         EOF
 
@@ -550,6 +552,7 @@ jobs:
         mkdir -p "${VALUES_BASE_PATH}/consensus-node-3-network-config"
         cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-3-network-config/network.json"
         {
+          "version": 2,
           "broadcast_peers": [
             "mcp://${P1}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE1}",
             "mcp://${P2}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE2}"
@@ -567,10 +570,10 @@ jobs:
             ],
             "threshold": 1
           },
-          "tx_source_urls": [
-            "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
-            "https://${TX_BASE}/${TX_BUCKET}/${N2}/"
-          ]
+          "tx_source_urls": {
+            "${P1}:443": "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
+            "${P2}:443": "https://${TX_BASE}/${TX_BUCKET}/${N2}/"
+          }
         }
         EOF
 
