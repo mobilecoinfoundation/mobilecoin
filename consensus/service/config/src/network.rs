@@ -52,10 +52,11 @@ struct VersionHeader {
 
 impl NetworkConfig {
     /// Get the network configuration by loading the network.toml/json file.
-    pub fn load_from_path(
-        path: impl AsRef<Path>,
-        peer_responder_id: &ResponderId,
-    ) -> Result<Self, Error> {
+    ///
+    /// The file may be shared by several nodes, and so may list the local node
+    /// among the peers it describes. What is returned is the local node's view
+    /// of the network, see [Self::normalize_for_local_node].
+    pub fn load_from_path(path: impl AsRef<Path>, local_node_id: &NodeID) -> Result<Self, Error> {
         let path = path.as_ref();
 
         // Read configuration file.
@@ -68,12 +69,8 @@ impl NetworkConfig {
             Some("json") => Ok(Format::Json),
             Some(ext) => Err(Error::UnrecognizedExtension(ext.to_string())),
         }?;
-        let network = Self::parse(&data, format)?;
 
-        network.validate(peer_responder_id)?;
-
-        // Success.
-        Ok(network)
+        Self::parse(&data, format)?.normalize_for_local_node(local_node_id)
     }
 
     /// Parse the contents of a network configuration file.
@@ -103,37 +100,52 @@ impl NetworkConfig {
         })
     }
 
-    /// Sanity-test a parsed configuration:
-    /// - Our responder ID should not appear in `broadcast_peers` or
-    ///   `known_peers`. This also ensures it is not part of the quorum set.
-    /// - Each responder ID is unique.
-    /// - Each `tx_source_urls` entry belongs to one of the configured peers.
-    /// - We have at least one source of transactions, if we have any peers
-    ///   configured.
-    fn validate(&self, peer_responder_id: &ResponderId) -> Result<(), Error> {
-        let peer_uris = self
-            .broadcast_peers
-            .iter()
-            .chain(self.known_peers.iter().flatten());
-        let mut spotted_responder_ids = HashSet::default();
-        for peer_uri in peer_uris {
-            let responder_id = peer_uri
-                .responder_id()
-                .map_err(|err| Error::UriConversion(peer_uri.to_string(), err))?;
+    /// Turn a parsed configuration into the local node's view of the network.
+    ///
+    /// The same file can be given to every node it describes, in which case it
+    /// lists the local node next to its peers. A node does not connect to
+    /// itself, and SCP takes a node's agreement with itself as given, so the
+    /// local node is taken out:
+    /// - It is removed from `broadcast_peers` and `known_peers`.
+    /// - It is removed from each quorum set that has it as a member, and the
+    ///   threshold of that set is lowered by one, since the vote that threshold
+    ///   counted on is our own. Quorum sets that do not have it as a member,
+    ///   including ones nested in or around a set that does, are left as they
+    ///   are.
+    /// - Its entry in `tx_source_urls` is removed.
+    ///
+    /// A configuration that does not mention the local node comes back
+    /// unchanged.
+    ///
+    /// The configuration is also sanity-tested:
+    /// - Each responder ID is listed once.
+    /// - The peer listed under our responder ID has our message signing key,
+    ///   and no peer listed under another responder ID has it.
+    /// - Each quorum set has at least as many members as its threshold.
+    /// - Each `tx_source_urls` entry belongs to us or to one of the listed
+    ///   peers.
+    /// - We have at least one source of transactions, if we have any peers to
+    ///   broadcast to.
+    fn normalize_for_local_node(mut self, local_node_id: &NodeID) -> Result<Self, Error> {
+        let listed_responder_ids = self.listed_responder_ids()?;
 
-            if peer_responder_id == &responder_id {
-                return Err(Error::KnownPeersContainsSelf(responder_id));
-            }
+        self.broadcast_peers = Self::without_local_node(self.broadcast_peers, local_node_id)?;
+        self.known_peers = self
+            .known_peers
+            .map(|peers| Self::without_local_node(peers, local_node_id))
+            .transpose()?;
 
-            if !spotted_responder_ids.insert(responder_id.clone()) {
-                return Err(Error::DuplicateResponderId(responder_id));
-            }
+        self.quorum_set =
+            Self::remove_from_quorum_set(&self.quorum_set, &local_node_id.responder_id);
+        if !self.quorum_set.is_valid() {
+            return Err(Error::InvalidQuorumSet);
         }
 
+        self.tx_source_urls.remove(&local_node_id.responder_id);
         if let Some(responder_id) = self
             .tx_source_urls
             .keys()
-            .find(|responder_id| !spotted_responder_ids.contains(*responder_id))
+            .find(|responder_id| !listed_responder_ids.contains(*responder_id))
         {
             return Err(Error::UnknownTxSourcePeer(responder_id.clone()));
         }
@@ -142,7 +154,86 @@ impl NetworkConfig {
             return Err(Error::MissingTxSourceUrls);
         }
 
-        Ok(())
+        Ok(self)
+    }
+
+    /// The responder IDs of all broadcast and known peers. Each may only be
+    /// listed once.
+    fn listed_responder_ids(&self) -> Result<HashSet<ResponderId>, Error> {
+        let peer_uris = self
+            .broadcast_peers
+            .iter()
+            .chain(self.known_peers.iter().flatten());
+        let mut responder_ids = HashSet::default();
+        for peer_uri in peer_uris {
+            let responder_id = peer_uri
+                .responder_id()
+                .map_err(|err| Error::UriConversion(peer_uri.to_string(), err))?;
+
+            if !responder_ids.insert(responder_id.clone()) {
+                return Err(Error::DuplicateResponderId(responder_id));
+            }
+        }
+        Ok(responder_ids)
+    }
+
+    /// A list of peers with the local node taken out.
+    fn without_local_node(
+        peers: Vec<PeerUri>,
+        local_node_id: &NodeID,
+    ) -> Result<Vec<PeerUri>, Error> {
+        let mut other_peers = Vec::with_capacity(peers.len());
+        for peer_uri in peers {
+            let NodeID {
+                responder_id,
+                public_key,
+            } = peer_uri
+                .node_id()
+                .map_err(|err| Error::UriConversion(peer_uri.to_string(), err))?;
+
+            // The two halves of the identity are compared separately because
+            // `NodeID` equality only looks at the public key. A peer that
+            // matches us on one half only is a mistake in the file or in our
+            // own settings. Dropping it would hide that we are not the node
+            // our peers expect, and keeping it would leave us waiting on votes
+            // from a peer that is really ourselves.
+            match (
+                responder_id == local_node_id.responder_id,
+                public_key == local_node_id.public_key,
+            ) {
+                (true, true) => {}
+                (true, false) => return Err(Error::LocalNodeKeyMismatch(responder_id)),
+                (false, true) => return Err(Error::LocalNodeResponderIdMismatch(responder_id)),
+                (false, false) => other_peers.push(peer_uri),
+            }
+        }
+        Ok(other_peers)
+    }
+
+    /// Remove a node from a quorum set and from the sets nested in it,
+    /// lowering the threshold of each set it was a member of by one.
+    fn remove_from_quorum_set(
+        quorum_set: &QuorumSet<ResponderId>,
+        responder_id: &ResponderId,
+    ) -> QuorumSet<ResponderId> {
+        let mut threshold = quorum_set.threshold;
+        let mut members = Vec::with_capacity(quorum_set.members.len());
+        for member in quorum_set.members.iter() {
+            match &**member {
+                Some(QuorumSetMember::Node(node)) if node == responder_id => {
+                    threshold = threshold.saturating_sub(1);
+                }
+                Some(QuorumSetMember::InnerSet(inner_set)) => members.push(
+                    QuorumSetMember::InnerSet(Self::remove_from_quorum_set(
+                        inner_set,
+                        responder_id,
+                    ))
+                    .into(),
+                ),
+                _ => members.push(member.clone()),
+            }
+        }
+        QuorumSet { threshold, members }
     }
 
     /// Get the list of URLs to use for transaction data.
@@ -240,8 +331,51 @@ mod tests {
     const PEER_2: &str = "insecure-mcp://0.0.0.0:8083?consensus-msg-key=MCowBQYDK2VwAyEA9C-J6AUm9XnSjrGEhplQpp_jMPNwIxBovFJrJRXtoVA=";
     const PEER_3: &str = "insecure-mcp://0.0.0.0:8084?consensus-msg-key=MCowBQYDK2VwAyEAzxKNVxaVfJ4xELeA1bQ-aa-2HkcYyX2pDGcCqW9mzoo=";
 
+    // A node that none of the configurations below list.
+    const UNLISTED: &str = "insecure-mcp://0.0.0.0:8081?consensus-msg-key=MCowBQYDK2VwAyEA-21ShHmvuuynH7EcIgkdH2dWxCojgnWYbHxLrRseQ1s=";
+
     fn responder_id(src: &str) -> ResponderId {
         ResponderId::from_str(src).unwrap()
+    }
+
+    fn node_id(peer_uri: &str) -> NodeID {
+        PeerUri::from_str(peer_uri).unwrap().node_id().unwrap()
+    }
+
+    fn parse_toml(input_toml: &str) -> NetworkConfig {
+        NetworkConfig::parse(input_toml, Format::Toml).expect("failed parsing toml")
+    }
+
+    /// A configuration in which `peers` all broadcast to each other, are the
+    /// members of a single quorum set with the given `threshold`, and each
+    /// have a ledger archive.
+    fn dense_toml(threshold: u32, peers: &[&str]) -> String {
+        let responder_ids: Vec<ResponderId> = peers
+            .iter()
+            .map(|peer| node_id(peer).responder_id)
+            .collect();
+        let broadcast_peers: Vec<String> = peers.iter().map(|peer| format!("{peer:?}")).collect();
+        let members: Vec<String> = responder_ids
+            .iter()
+            .map(|id| format!(r#"{{ type = "Node", args = "{id}" }}"#))
+            .collect();
+        let tx_source_urls: Vec<String> = responder_ids
+            .iter()
+            .map(|id| format!(r#""{id}" = "file:///tmp/dump-{id}""#))
+            .collect();
+        format!(
+            r#"
+                version = 2
+                broadcast_peers = [{}]
+                quorum_set = {{ threshold = {threshold}, members = [{}] }}
+
+                [tx_source_urls]
+                {}
+            "#,
+            broadcast_peers.join(", "),
+            members.join(", "),
+            tx_source_urls.join("\n"),
+        )
     }
 
     /// A configuration with two broadcast peers, one known peer, and the
@@ -362,9 +496,9 @@ mod tests {
                 NetworkConfig::parse(input_json, Format::Json).expect("failed parsing json");
 
             assert_eq!(network, network2);
-            network
-                .validate(&responder_id("0.0.0.0:8081"))
-                .expect("validation failed");
+            let network = network
+                .normalize_for_local_node(&node_id(UNLISTED))
+                .expect("normalization failed");
 
             // The URLs come back ordered by responder ID, whatever the order in the
             // file.
@@ -512,57 +646,156 @@ mod tests {
         );
     }
 
+    // One file listing all three nodes gives each of them what a file written
+    // for that node alone gives it: the two others, and one less vote to
+    // collect, since its own is a given.
+    #[parameterized(
+        node_1 = { PEER_1 },
+        node_2 = { PEER_2 },
+        node_3 = { PEER_3 },
+    )]
+    fn test_shared_config_matches_per_node_config(local: &str) {
+        let all = [PEER_1, PEER_2, PEER_3];
+        let others: Vec<&str> = all.into_iter().filter(|peer| *peer != local).collect();
+        let local = node_id(local);
+
+        let per_node = parse_toml(&dense_toml(1, &others));
+        let shared = parse_toml(&dense_toml(2, &all))
+            .normalize_for_local_node(&local)
+            .expect("normalization failed");
+        assert_eq!(shared, per_node);
+
+        assert_eq!(
+            shared.quorum_set(),
+            QuorumSet::new_with_node_ids(1, others.iter().map(|peer| node_id(peer)).collect())
+        );
+        assert_eq!(shared.broadcast_peers().len(), 2);
+        assert_eq!(shared.tx_source_urls().len(), 2);
+
+        // A file that does not list the local node is taken as it is.
+        assert_eq!(
+            per_node
+                .clone()
+                .normalize_for_local_node(&local)
+                .expect("normalization failed"),
+            per_node
+        );
+    }
+
+    // A threshold only changes if the local node was a member of that set.
+    #[test]
+    fn test_local_node_outside_quorum_set() {
+        // PEER_3 is a known peer here, and the quorum set is 2 of the other two.
+        let network = parse_toml(&three_peer_toml(
+            r#"
+                "0.0.0.0:8082" = "file:///tmp/dump-8082"
+                "0.0.0.0:8084" = "file:///tmp/dump-8084"
+            "#,
+        ));
+        let normalized = network
+            .clone()
+            .normalize_for_local_node(&node_id(PEER_3))
+            .expect("normalization failed");
+
+        assert_eq!(normalized.quorum_set, network.quorum_set);
+        assert_eq!(normalized.broadcast_peers, network.broadcast_peers);
+        assert_eq!(normalized.known_peers, Some(vec![]));
+        assert_eq!(normalized.tx_source_urls(), vec!["file:///tmp/dump-8082"]);
+    }
+
+    #[test]
+    fn test_local_node_in_inner_quorum_set() {
+        let [local, a, b, c] = ["local:443", "a:443", "b:443", "c:443"].map(responder_id);
+        let quorum_set = |inner_threshold: u32, inner_nodes: Vec<ResponderId>| {
+            QuorumSet::new(
+                2,
+                vec![
+                    QuorumSetMember::Node(a.clone()),
+                    QuorumSetMember::Node(b.clone()),
+                    QuorumSetMember::InnerSet(QuorumSet::new_with_node_ids(
+                        inner_threshold,
+                        inner_nodes,
+                    )),
+                ],
+            )
+        };
+
+        // Only the set that had the local node as a member changes.
+        assert_eq!(
+            NetworkConfig::remove_from_quorum_set(
+                &quorum_set(2, vec![local.clone(), c.clone()]),
+                &local
+            ),
+            quorum_set(1, vec![c.clone()])
+        );
+
+        // A set of the local node alone is left empty and always satisfied.
+        assert_eq!(
+            NetworkConfig::remove_from_quorum_set(&quorum_set(1, vec![local.clone()]), &local),
+            quorum_set(0, vec![])
+        );
+    }
+
     #[test]
     fn test_validate() {
-        let local = responder_id("0.0.0.0:8081");
+        let local = node_id(UNLISTED);
 
         // Sources for a broadcast peer and for a known peer are both fine.
-        let network = NetworkConfig::parse(
-            &three_peer_toml(
-                r#"
-                    "0.0.0.0:8082" = "file:///tmp/dump-8082"
-                    "0.0.0.0:8084" = "file:///tmp/dump-8084"
-                "#,
-            ),
-            Format::Toml,
-        )
-        .expect("failed parsing toml");
-        network.validate(&local).expect("validation failed");
+        let network = parse_toml(&three_peer_toml(
+            r#"
+                "0.0.0.0:8082" = "file:///tmp/dump-8082"
+                "0.0.0.0:8084" = "file:///tmp/dump-8084"
+            "#,
+        ))
+        .normalize_for_local_node(&local)
+        .expect("normalization failed");
         assert_eq!(network.tx_source_urls().len(), 2);
 
         // A source for something that is not a configured peer.
-        let network = NetworkConfig::parse(
-            &three_peer_toml(
-                r#"
-                    "0.0.0.0:8082" = "file:///tmp/dump-8082"
-                    "0.0.0.0:9999" = "file:///tmp/dump-9999"
-                "#,
-            ),
-            Format::Toml,
-        )
-        .expect("failed parsing toml");
+        let network = parse_toml(&three_peer_toml(
+            r#"
+                "0.0.0.0:8082" = "file:///tmp/dump-8082"
+                "0.0.0.0:9999" = "file:///tmp/dump-9999"
+            "#,
+        ));
         assert_matches!(
-            network.validate(&local),
+            network.normalize_for_local_node(&local),
             Err(Error::UnknownTxSourcePeer(id)) if id == responder_id("0.0.0.0:9999")
         );
 
         // Peers, but nowhere to get transactions from.
-        let network =
-            NetworkConfig::parse(&three_peer_toml(""), Format::Toml).expect("failed parsing toml");
-        assert_matches!(network.validate(&local), Err(Error::MissingTxSourceUrls));
+        assert_matches!(
+            parse_toml(&three_peer_toml("")).normalize_for_local_node(&local),
+            Err(Error::MissingTxSourceUrls)
+        );
 
-        // Our own responder ID among the peers.
-        let network = NetworkConfig::parse(
-            &three_peer_toml(r#""0.0.0.0:8082" = "file:///tmp/dump-8082""#),
-            Format::Toml,
-        )
-        .expect("failed parsing toml");
-        for own in ["0.0.0.0:8082", "0.0.0.0:8084"] {
-            assert_matches!(
-                network.validate(&responder_id(own)),
-                Err(Error::KnownPeersContainsSelf(id)) if id == responder_id(own)
-            );
-        }
+        // Our responder ID is listed with a key that is not ours.
+        let network = parse_toml(&dense_toml(2, &[PEER_1, PEER_2, PEER_3]));
+        let wrong_key = NodeID {
+            responder_id: responder_id("0.0.0.0:8082"),
+            public_key: node_id(UNLISTED).public_key,
+        };
+        assert_matches!(
+            network.clone().normalize_for_local_node(&wrong_key),
+            Err(Error::LocalNodeKeyMismatch(id)) if id == responder_id("0.0.0.0:8082")
+        );
+
+        // Our key is listed under a responder ID that is not ours.
+        let wrong_responder_id = NodeID {
+            responder_id: responder_id("0.0.0.0:8081"),
+            public_key: node_id(PEER_1).public_key,
+        };
+        assert_matches!(
+            network.normalize_for_local_node(&wrong_responder_id),
+            Err(Error::LocalNodeResponderIdMismatch(id)) if id == responder_id("0.0.0.0:8082")
+        );
+
+        // A threshold that the members of the set cannot meet.
+        assert_matches!(
+            parse_toml(&dense_toml(4, &[PEER_1, PEER_2, PEER_3]))
+                .normalize_for_local_node(&node_id(PEER_1)),
+            Err(Error::InvalidQuorumSet)
+        );
 
         // The same responder ID twice.
         let input_toml = format!(
@@ -578,9 +811,8 @@ mod tests {
                 "0.0.0.0:8082" = "file:///tmp/dump-8082"
             "#
         );
-        let network = NetworkConfig::parse(&input_toml, Format::Toml).expect("failed parsing toml");
         assert_matches!(
-            network.validate(&local),
+            parse_toml(&input_toml).normalize_for_local_node(&local),
             Err(Error::DuplicateResponderId(id)) if id == responder_id("0.0.0.0:8082")
         );
     }
