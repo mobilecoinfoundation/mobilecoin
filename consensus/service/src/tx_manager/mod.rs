@@ -102,8 +102,37 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManagerImpl<E
         })
     }
 
+    /// Performs the untrusted validity check against the current ledger.
+    fn is_valid(&self, context: Arc<WellFormedTxContext>) -> TxManagerResult<()> {
+        let _timer = counters::VALIDATE_TX_TIME.start_timer();
+        self.untrusted.is_valid(context)?;
+        Ok(())
+    }
+
     fn lock_cache(&self) -> MutexGuard<'_, HashMap<TxHash, CacheEntry>> {
         self.cache.lock().expect("Lock poisoned")
+    }
+
+    /// The context of the cached transaction with the given hash, if any.
+    fn cached_context(&self, tx_hash: &TxHash) -> Option<Arc<WellFormedTxContext>> {
+        self.lock_cache()
+            .get(tx_hash)
+            .map(|entry| entry.context.clone())
+    }
+
+    /// Adds a well-formed transaction to the cache.
+    fn store(&self, tx_hash: TxHash, entry: CacheEntry) {
+        {
+            let mut cache = self.lock_cache();
+            cache.insert(tx_hash, entry);
+            counters::TX_CACHE_NUM_ENTRIES.set(cache.len() as i64);
+        }
+
+        log::trace!(
+            self.logger,
+            "Cached well-formed transaction {hash}",
+            hash = tx_hash.to_string(),
+        );
     }
 
     /// A utility method for resolving a list of TxHashes into CacheEntries that
@@ -147,27 +176,40 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
     fn insert(&self, tx_context: TxContext) -> TxManagerResult<TxHash> {
         let tx_hash = tx_context.tx_hash;
 
-        {
-            let cache = self.lock_cache();
-            if let Some(entry) = cache.get(&tx_context.tx_hash) {
-                // The transaction is well-formed and is in the cache.
-                return Ok(*entry.context.tx_hash());
-            }
+        if self.cached_context(&tx_hash).is_some() {
+            // The transaction is well-formed and is in the cache.
+            return Ok(tx_hash);
+        }
+
+        let new_entry = self.is_well_formed(tx_context)?;
+        self.store(tx_hash, new_entry);
+
+        Ok(tx_hash)
+    }
+
+    /// Insert a transaction that was proposed to this node into the cache.
+    /// The transaction must be well-formed, and valid w.r.t. the current
+    /// ledger.
+    fn insert_proposed(&self, tx_context: TxContext) -> TxManagerResult<TxHash> {
+        let tx_hash = tx_context.tx_hash;
+
+        if let Some(context) = self.cached_context(&tx_hash) {
+            // The transaction is well-formed and is in the cache. It is only
+            // of use to the proposer if it is still valid.
+            self.is_valid(context)?;
+            return Ok(tx_hash);
         }
 
         let new_entry = self.is_well_formed(tx_context)?;
 
-        {
-            let mut cache = self.lock_cache();
-            cache.insert(tx_hash, new_entry);
-            counters::TX_CACHE_NUM_ENTRIES.set(cache.len() as i64);
-        }
+        // Anyone can propose a transaction, and a cached transaction is only
+        // removed once its tombstone block is reached. A transaction that is
+        // not valid can never be added to a block, so it is not cached: a
+        // proposer would otherwise fill the cache for free, for example with
+        // transactions that spend an already spent input.
+        self.is_valid(new_entry.context.clone())?;
 
-        log::trace!(
-            self.logger,
-            "Cached well-formed transaction {hash}",
-            hash = tx_hash.to_string(),
-        );
+        self.store(tx_hash, new_entry);
 
         Ok(tx_hash)
     }
@@ -217,15 +259,8 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
     /// Validate the transaction corresponding to the given hash against the
     /// current ledger.
     fn validate(&self, tx_hash: &TxHash) -> TxManagerResult<()> {
-        let context_opt = {
-            let cache = self.lock_cache();
-            cache.get(tx_hash).map(|entry| entry.context.clone())
-        };
-
-        if let Some(context) = context_opt {
-            let _timer = counters::VALIDATE_TX_TIME.start_timer();
-            self.untrusted.is_valid(context)?;
-            Ok(())
+        if let Some(context) = self.cached_context(tx_hash) {
+            self.is_valid(context)
         } else {
             log::warn!(
                 self.logger,
@@ -335,10 +370,25 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tx_manager::untrusted_interfaces::MockUntrustedInterfaces;
+    use crate::{
+        tx_manager::untrusted_interfaces::MockUntrustedInterfaces,
+        validators::DefaultTxManagerUntrustedInterfaces,
+    };
+    use mc_account_keys::AccountKey;
+    use mc_blockchain_types::BlockVersion;
     use mc_common::logger::test_with_logger;
-    use mc_consensus_enclave_mock::{Error as EnclaveError, MockConsensusEnclave};
+    use mc_consensus_enclave_mock::{
+        ConsensusServiceMockEnclave, Error as EnclaveError, MockConsensusEnclave,
+    };
+    use mc_ledger_db::{
+        test_utils::{
+            add_txos_and_key_images_to_ledger, create_ledger, create_transaction, initialize_ledger,
+        },
+        Ledger,
+    };
     use mc_transaction_core::validation::TransactionValidationError;
+    use mockall::Sequence;
+    use rand::{rngs::StdRng, SeedableRng};
 
     #[test_with_logger]
     // Should return Ok when a well-formed Tx is inserted.
@@ -473,6 +523,266 @@ mod tests {
         let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
         assert!(tx_manager.insert(tx_context).is_err());
         assert_eq!(tx_manager.num_entries(), 0);
+    }
+
+    /// What the enclave says about a well-formed transaction with the given
+    /// hash.
+    fn well_formed(tx_hash: TxHash) -> (WellFormedEncryptedTx, WellFormedTxContext) {
+        let well_formed_tx_context = WellFormedTxContext::new(
+            0,
+            tx_hash,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        (WellFormedEncryptedTx::default(), well_formed_tx_context)
+    }
+
+    #[test_with_logger]
+    // A proposed Tx that is well-formed and valid is cached.
+    fn test_insert_proposed_ok(logger: Logger) {
+        let tx_context = TxContext::default();
+        let tx_hash = tx_context.tx_hash;
+
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        mock_untrusted
+            .expect_well_formed_check()
+            .times(1)
+            .return_const(Ok((0, vec![])));
+        mock_untrusted
+            .expect_is_valid()
+            .times(1)
+            .return_const(Ok(()));
+
+        let mut mock_enclave = MockConsensusEnclave::new();
+        mock_enclave
+            .expect_tx_is_well_formed()
+            .times(1)
+            .return_const(Ok(well_formed(tx_hash)));
+
+        let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
+        assert_eq!(tx_manager.insert_proposed(tx_context).unwrap(), tx_hash);
+        assert_eq!(tx_manager.num_entries(), 1);
+        assert!(tx_manager.contains(&tx_hash));
+    }
+
+    #[test_with_logger]
+    // A proposed Tx that is not well-formed is not cached, and is not validated.
+    fn test_insert_proposed_not_well_formed(logger: Logger) {
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        mock_untrusted
+            .expect_well_formed_check()
+            .times(1)
+            .return_const(Ok((0, vec![])));
+        mock_untrusted.expect_is_valid().never();
+
+        let mut mock_enclave = MockConsensusEnclave::new();
+        mock_enclave
+            .expect_tx_is_well_formed()
+            .times(1)
+            .return_const(Err(EnclaveError::Signature));
+
+        let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
+        assert!(tx_manager.insert_proposed(TxContext::default()).is_err());
+        assert_eq!(tx_manager.num_entries(), 0);
+    }
+
+    #[test_with_logger]
+    // Proposed Txs that are well-formed but not valid are not cached, however
+    // many of them are proposed.
+    fn test_insert_proposed_not_valid(logger: Logger) {
+        const NUM_PROPOSALS: u32 = 10_000;
+
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        mock_untrusted
+            .expect_well_formed_check()
+            .return_const(Ok((0, vec![])));
+        mock_untrusted
+            .expect_is_valid()
+            .times(NUM_PROPOSALS as usize)
+            .return_const(Err(TransactionValidationError::ContainsSpentKeyImage));
+
+        let mut mock_enclave = MockConsensusEnclave::new();
+        mock_enclave
+            .expect_tx_is_well_formed()
+            .times(NUM_PROPOSALS as usize)
+            .return_const(Ok(well_formed(TxHash::default())));
+
+        let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
+
+        // Each proposal is a different transaction.
+        for i in 0..NUM_PROPOSALS {
+            let mut tx_hash = [0u8; 32];
+            tx_hash[..4].copy_from_slice(&i.to_le_bytes());
+            let tx_context = TxContext {
+                tx_hash: TxHash(tx_hash),
+                ..Default::default()
+            };
+
+            assert!(matches!(
+                tx_manager.insert_proposed(tx_context),
+                Err(TxManagerError::TransactionValidation(
+                    TransactionValidationError::ContainsSpentKeyImage
+                ))
+            ));
+        }
+
+        assert_eq!(tx_manager.num_entries(), 0);
+    }
+
+    #[test_with_logger]
+    // Proposing a Tx that is already cached validates it again, and leaves it in
+    // the cache whatever the result.
+    fn test_insert_proposed_already_cached(logger: Logger) {
+        let tx_context = TxContext::default();
+        let tx_hash = tx_context.tx_hash;
+
+        let mut mock_untrusted = MockUntrustedInterfaces::new();
+        // The well-formed checks are only done the first time.
+        mock_untrusted
+            .expect_well_formed_check()
+            .times(1)
+            .return_const(Ok((0, vec![])));
+
+        // The Tx is valid when it is first proposed, and no longer valid after that.
+        let mut seq = Sequence::new();
+        mock_untrusted
+            .expect_is_valid()
+            .times(2)
+            .in_sequence(&mut seq)
+            .return_const(Ok(()));
+        mock_untrusted
+            .expect_is_valid()
+            .times(1)
+            .in_sequence(&mut seq)
+            .return_const(Err(TransactionValidationError::ContainsSpentKeyImage));
+
+        let mut mock_enclave = MockConsensusEnclave::new();
+        mock_enclave
+            .expect_tx_is_well_formed()
+            .times(1)
+            .return_const(Ok(well_formed(tx_hash)));
+
+        let tx_manager = TxManagerImpl::new(mock_enclave, mock_untrusted, logger);
+
+        assert!(tx_manager.insert_proposed(tx_context.clone()).is_ok());
+        assert!(tx_manager.insert_proposed(tx_context.clone()).is_ok());
+        assert_eq!(tx_manager.num_entries(), 1);
+
+        assert!(matches!(
+            tx_manager.insert_proposed(tx_context),
+            Err(TxManagerError::TransactionValidation(
+                TransactionValidationError::ContainsSpentKeyImage
+            ))
+        ));
+        assert_eq!(tx_manager.num_entries(), 1);
+    }
+
+    #[test_with_logger]
+    // Proposed Txs are validated against the ledger: one that has expired, or that
+    // spends an input that is already spent, is not cached. Consensus can still
+    // add such a Tx to the cache.
+    fn test_insert_proposed_checks_ledger(logger: Logger) {
+        let mut rng: StdRng = SeedableRng::from_seed([79u8; 32]);
+        let block_version = BlockVersion::MAX;
+        let sender = AccountKey::random(&mut rng);
+        let recipient = AccountKey::random(&mut rng).default_subaddress();
+        let mut ledger = create_ledger();
+        initialize_ledger(block_version, &mut ledger, 1, &sender, &mut rng);
+        let tx_outs = ledger.get_block_contents(0).unwrap().outputs;
+
+        let tx_manager = TxManagerImpl::new(
+            ConsensusServiceMockEnclave::default(),
+            DefaultTxManagerUntrustedInterfaces::new(ledger.clone()),
+            logger,
+        );
+
+        // A Tx whose tombstone block is the block that is being built.
+        let num_blocks = ledger.num_blocks().unwrap();
+        let expired_tx = create_transaction(
+            block_version,
+            &ledger,
+            &tx_outs[0],
+            &sender,
+            &recipient,
+            num_blocks,
+            &mut rng,
+        );
+        assert!(matches!(
+            tx_manager.insert_proposed(ConsensusServiceMockEnclave::tx_to_tx_context(&expired_tx)),
+            Err(TxManagerError::TransactionValidation(
+                TransactionValidationError::TombstoneBlockExceeded
+            ))
+        ));
+        assert_eq!(tx_manager.num_entries(), 0);
+
+        // Spend an input, by adding a Tx that spends it to the ledger.
+        let spending_tx = create_transaction(
+            block_version,
+            &ledger,
+            &tx_outs[1],
+            &sender,
+            &recipient,
+            num_blocks + 10,
+            &mut rng,
+        );
+        add_txos_and_key_images_to_ledger(
+            &mut ledger,
+            block_version,
+            spending_tx.prefix.outputs.clone(),
+            spending_tx.key_images(),
+            &mut rng,
+        )
+        .unwrap();
+
+        // Any number of different Txs can be made that spend the same input again.
+        let num_blocks = ledger.num_blocks().unwrap();
+        let double_spends: Vec<_> = (0..5)
+            .map(|_| {
+                create_transaction(
+                    block_version,
+                    &ledger,
+                    &tx_outs[1],
+                    &sender,
+                    &recipient,
+                    num_blocks + 10,
+                    &mut rng,
+                )
+            })
+            .collect();
+        for tx in &double_spends {
+            assert!(matches!(
+                tx_manager.insert_proposed(ConsensusServiceMockEnclave::tx_to_tx_context(tx)),
+                Err(TxManagerError::TransactionValidation(
+                    TransactionValidationError::ContainsSpentKeyImage
+                ))
+            ));
+        }
+        assert_eq!(tx_manager.num_entries(), 0);
+
+        // A Tx that spends an unspent input is cached.
+        let valid_tx = create_transaction(
+            block_version,
+            &ledger,
+            &tx_outs[2],
+            &sender,
+            &recipient,
+            num_blocks + 10,
+            &mut rng,
+        );
+        let valid_tx_context = ConsensusServiceMockEnclave::tx_to_tx_context(&valid_tx);
+        assert!(tx_manager.insert_proposed(valid_tx_context.clone()).is_ok());
+        assert!(tx_manager.insert_proposed(valid_tx_context).is_ok());
+        assert_eq!(tx_manager.num_entries(), 1);
+
+        // A Tx that consensus refers to is cached without being validated.
+        assert!(tx_manager
+            .insert(ConsensusServiceMockEnclave::tx_to_tx_context(
+                &double_spends[0]
+            ))
+            .is_ok());
+        assert_eq!(tx_manager.num_entries(), 2);
     }
 
     #[test_with_logger]

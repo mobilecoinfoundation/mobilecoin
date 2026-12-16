@@ -132,8 +132,12 @@ impl ClientApiService {
         let session_id = ClientSession::from(msg.channel_id.clone());
         let tx_context = self.enclave.client_tx_propose(msg.into())?;
 
-        // Cache the transaction. This performs the well-formedness checks.
-        let tx_hash = self.tx_manager.insert(tx_context).inspect_err(|err| {
+        // Cache the transaction. This performs the well-formedness checks, and
+        // validates the transaction against the current ledger. A transaction that
+        // fails either is not cached, and the client gets immediate feedback about
+        // it.
+        let result = self.tx_manager.insert_proposed(tx_context);
+        let tx_hash = result.inspect_err(|err| {
             if let TxManagerError::TransactionValidation(cause) = &err {
                 counters::TX_VALIDATION_ERROR_COUNTER.inc(&format!("{cause:?}"));
 
@@ -154,11 +158,6 @@ impl ClientApiService {
                 // implemented in a future pull request.
             }
         })?;
-
-        // Validate the transaction.
-        // This is done here as a courtesy to give clients immediate feedback about the
-        // transaction.
-        self.tx_manager.validate(&tx_hash)?;
 
         // The transaction can be considered by the network.
         (*self.propose_tx_callback)(ConsensusValue::TxHash(tx_hash), None, None);
@@ -546,10 +545,9 @@ mod client_api_tests {
 
         let mut tx_manager = MockTxManager::new();
         tx_manager
-            .expect_insert()
+            .expect_insert_proposed()
             .times(1)
             .return_const(Ok(TxHash::default()));
-        tx_manager.expect_validate().times(1).return_const(Ok(()));
 
         let is_serving_fn = Arc::new(|| -> bool { true });
 
@@ -618,10 +616,9 @@ mod client_api_tests {
 
         let mut tx_manager = MockTxManager::new();
         tx_manager
-            .expect_insert()
+            .expect_insert_proposed()
             .times(1)
             .return_const(Ok(TxHash::default()));
-        tx_manager.expect_validate().times(1).return_const(Ok(()));
 
         let is_serving_fn = Arc::new(|| -> bool { true });
 
@@ -743,18 +740,14 @@ mod client_api_tests {
             .times(1)
             .return_const(Ok(num_blocks));
 
-        // The service should return without calling tx_manager.
+        // The transaction is well-formed but not valid, so it is not cached.
         let mut tx_manager = MockTxManager::new();
         tx_manager
-            .expect_insert()
+            .expect_insert_proposed()
             .times(1)
-            .return_const(Ok(TxHash::default()));
-
-        tx_manager.expect_validate().times(1).return_const(Err(
-            TxManagerError::TransactionValidation(
+            .return_const(Err(TxManagerError::TransactionValidation(
                 TransactionValidationError::ContainsSpentKeyImage,
-            ),
-        ));
+            )));
 
         let is_serving_fn = Arc::new(|| -> bool { true });
 
@@ -886,9 +879,12 @@ mod client_api_tests {
             .return_const(Ok(num_blocks));
 
         let mut tx_manager = MockTxManager::new();
-        tx_manager.expect_insert().times(1).return_const(Err(
-            TxManagerError::TransactionValidation(TransactionValidationError::InvalidRangeProof),
-        ));
+        tx_manager
+            .expect_insert_proposed()
+            .times(1)
+            .return_const(Err(TxManagerError::TransactionValidation(
+                TransactionValidationError::InvalidRangeProof,
+            )));
 
         let is_serving_fn = Arc::new(|| -> bool { true });
 
@@ -1768,10 +1764,9 @@ mod client_api_tests {
 
         let mut tx_manager = MockTxManager::new();
         tx_manager
-            .expect_insert()
+            .expect_insert_proposed()
             .times(1)
             .return_const(Ok(TxHash::default()));
-        tx_manager.expect_validate().times(1).return_const(Ok(()));
 
         let is_serving_fn = Arc::new(|| -> bool { true });
 
