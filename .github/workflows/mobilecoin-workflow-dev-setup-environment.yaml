@@ -465,18 +465,23 @@ jobs:
         object_name: consensus-node-3-msg-signer-key
         src: ${{ env.VALUES_BASE_PATH }}/message-signer-key-node3
 
-    - name: Write node 1 network config
+    - name: Write network config
       run: |
-        mkdir -p "${VALUES_BASE_PATH}/consensus-node-1-network-config"
-        cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-1-network-config/network.json"
+        mkdir -p "${VALUES_BASE_PATH}/consensus-network-config"
+        cat <<EOF > "${VALUES_BASE_PATH}/consensus-network-config/network.json"
         {
           "version": 2,
           "broadcast_peers": [
+            "mcp://${P1}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE1}",
             "mcp://${P2}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE2}",
             "mcp://${P3}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE3}"
           ],
           "quorum_set": {
             "members": [
+              {
+                "args": "${P1}:443",
+                "type": "Node"
+              },
               {
                 "args": "${P2}:443",
                 "type": "Node"
@@ -486,9 +491,10 @@ jobs:
                 "type": "Node"
               }
             ],
-            "threshold": 1
+            "threshold": 2
           },
           "tx_source_urls": {
+            "${P1}:443": "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
             "${P2}:443": "https://${TX_BASE}/${TX_BUCKET}/${N2}/",
             "${P3}:443": "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
           }
@@ -504,37 +510,7 @@ jobs:
         rancher_url: ${{ secrets.DEV_RANCHER_URL }}
         rancher_token: ${{ secrets.DEV_RANCHER_TOKEN }}
         object_name: consensus-node-1-network-config
-        src: ${{ env.VALUES_BASE_PATH }}/consensus-node-1-network-config/network.json
-
-    - name: Write node 2 network config
-      run: |
-        mkdir -p "${VALUES_BASE_PATH}/consensus-node-2-network-config"
-        cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-2-network-config/network.json"
-        {
-          "version": 2,
-          "broadcast_peers": [
-            "mcp://${P1}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE1}",
-            "mcp://${P3}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE3}"
-          ],
-          "quorum_set": {
-            "members": [
-              {
-                "args": "${P1}:443",
-                "type": "Node"
-              },
-              {
-                "args": "${P3}:443",
-                "type": "Node"
-              }
-            ],
-            "threshold": 1
-          },
-          "tx_source_urls": {
-            "${P1}:443": "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
-            "${P3}:443": "https://${TX_BASE}/${TX_BUCKET}/${N3}/"
-          }
-        }
-        EOF
+        src: ${{ env.VALUES_BASE_PATH }}/consensus-network-config/network.json
 
     - name: Create consensus-node-2-network-config configMap
       uses: mobilecoinofficial/gha-k8s-toolbox@v1
@@ -545,37 +521,7 @@ jobs:
         rancher_url: ${{ secrets.DEV_RANCHER_URL }}
         rancher_token: ${{ secrets.DEV_RANCHER_TOKEN }}
         object_name: consensus-node-2-network-config
-        src: ${{ env.VALUES_BASE_PATH }}/consensus-node-2-network-config/network.json
-
-    - name: Write node 3 network config
-      run: |
-        mkdir -p "${VALUES_BASE_PATH}/consensus-node-3-network-config"
-        cat <<EOF > "${VALUES_BASE_PATH}/consensus-node-3-network-config/network.json"
-        {
-          "version": 2,
-          "broadcast_peers": [
-            "mcp://${P1}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE1}",
-            "mcp://${P2}:443?consensus-msg-key=${MSG_SIGNER_KEY_PUBLIC_NODE2}"
-          ],
-          "quorum_set": {
-            "members": [
-              {
-                "args": "${P1}:443",
-                "type": "Node"
-              },
-              {
-                "args": "${P2}:443",
-                "type": "Node"
-              }
-            ],
-            "threshold": 1
-          },
-          "tx_source_urls": {
-            "${P1}:443": "https://${TX_BASE}/${TX_BUCKET}/${N1}/",
-            "${P2}:443": "https://${TX_BASE}/${TX_BUCKET}/${N2}/"
-          }
-        }
-        EOF
+        src: ${{ env.VALUES_BASE_PATH }}/consensus-network-config/network.json
 
     - name: Create consensus-node-3-network-config configMap
       uses: mobilecoinofficial/gha-k8s-toolbox@v1
@@ -586,7 +532,7 @@ jobs:
         rancher_url: ${{ secrets.DEV_RANCHER_URL }}
         rancher_token: ${{ secrets.DEV_RANCHER_TOKEN }}
         object_name: consensus-node-3-network-config
-        src: ${{ env.VALUES_BASE_PATH }}/consensus-node-3-network-config/network.json
+        src: ${{ env.VALUES_BASE_PATH }}/consensus-network-config/network.json
 
     - name: Generate consensus-node-1-ledger-distribution
       shell: bash
