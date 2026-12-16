@@ -465,9 +465,6 @@ jobs:
         object_name: consensus-node-3-msg-signer-key
         src: ${{ env.VALUES_BASE_PATH }}/message-signer-key-node3
 
-    # All nodes get the same network config. It lists every node: each node
-    # takes itself out of the peers, the quorum set and the tx sources, and
-    # lowers the quorum set threshold by one.
     - name: Write network config
       run: |
         mkdir -p "${VALUES_BASE_PATH}/consensus-network-config"
