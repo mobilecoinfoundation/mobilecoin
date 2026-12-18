@@ -3,12 +3,13 @@
 //! Peer-to-Peer Networking with SGX.
 
 use crate::{
+    auth::{PeerAuthToken, PEER_AUTH_HEADER},
     consensus_msg::{ConsensusMsg, TxProposeAAD},
     error::{Error, PeerAttestationError, Result},
     traits::ConsensusConnection,
 };
 use core::fmt::{Display, Formatter, Result as FmtResult};
-use grpcio::{ChannelBuilder, Environment, Error as GrpcError};
+use grpcio::{CallOption, ChannelBuilder, Environment, Error as GrpcError, MetadataBuilder};
 use mc_attest_api::attest::AttestedApiClient;
 use mc_attest_core::EvidenceKind;
 use mc_attest_enclave_api::PeerSession;
@@ -31,6 +32,7 @@ use mc_consensus_api::{
     ConversionError,
 };
 use mc_consensus_enclave_api::{ConsensusEnclave, TxContext, WellFormedEncryptedTx};
+use mc_crypto_keys::Ed25519Pair;
 use mc_transaction_core::tx::TxHash;
 use mc_util_grpc::ConnectionUriGrpcioChannel;
 use mc_util_serial::{deserialize, serialize};
@@ -41,6 +43,7 @@ use std::{
     ops::Range,
     result::Result as StdResult,
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// This is a PeerConnection implementation which ensures transparent
@@ -55,6 +58,13 @@ pub struct PeerConnection<Enclave: ConsensusEnclave + Clone + Send + Sync> {
 
     /// The local node ID
     local_node_id: NodeID,
+
+    /// The local node's message signing key, which signs the peer
+    /// authentication token sent with each call.
+    msg_signer_key: Arc<Ed25519Pair>,
+
+    /// The chain ID of the network the local node is part of.
+    chain_id: String,
 
     /// The remote node ID
     remote_responder_id: ResponderId,
@@ -74,9 +84,21 @@ pub struct PeerConnection<Enclave: ConsensusEnclave + Clone + Send + Sync> {
 
 impl<Enclave: ConsensusEnclave + Clone + Send + Sync> PeerConnection<Enclave> {
     /// Construct a new PeerConnection, optionally with TLS enabled.
+    ///
+    /// # Arguments
+    /// * `enclave` - The local enclave.
+    /// * `local_node_id` - The local node's ID.
+    /// * `msg_signer_key` - The local node's message signing key, the private
+    ///   half of the key in `local_node_id`.
+    /// * `chain_id` - The chain ID of the network the local node is part of.
+    /// * `uri` - The remote node's URI.
+    /// * `env` - The gRPC environment to connect with.
+    /// * `logger` - Logger.
     pub fn new(
         enclave: Enclave,
         local_node_id: NodeID,
+        msg_signer_key: Arc<Ed25519Pair>,
+        chain_id: String,
         uri: PeerUri,
         env: Arc<Environment>,
         logger: Logger,
@@ -100,6 +122,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> PeerConnection<Enclave> {
         Self {
             enclave,
             local_node_id,
+            msg_signer_key,
+            chain_id,
             remote_responder_id,
             uri,
             channel_id: None,
@@ -108,6 +132,30 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> PeerConnection<Enclave> {
             consensus_api_client,
             blockchain_api_client,
         }
+    }
+
+    /// The options for a call to the remote node: a header with a newly made
+    /// peer authentication token, which tells the remote node that the call
+    /// comes from us.
+    fn call_option(&self) -> StdResult<CallOption, GrpcError> {
+        let invalid_metadata = |err: &dyn Display| {
+            GrpcError::InvalidMetadata(format!("Could not make {PEER_AUTH_HEADER} header: {err}"))
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| invalid_metadata(&err))?;
+        let token = PeerAuthToken::sign(
+            &self.msg_signer_key,
+            &self.chain_id,
+            &self.local_node_id.responder_id,
+            &self.remote_responder_id,
+            now,
+        )
+        .map_err(|err| invalid_metadata(&err))?;
+
+        let mut metadata_builder = MetadataBuilder::new();
+        metadata_builder.add_str(PEER_AUTH_HEADER, &token.to_string())?;
+        Ok(CallOption::default().headers(metadata_builder.build()))
     }
 
     /// A helper method for performing an attested call and logging failures.
@@ -181,7 +229,9 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> AttestedConnection
     fn attest(&mut self) -> StdResult<EvidenceKind, Self::Error> {
         self.deattest();
         let req = self.enclave.peer_init(&self.remote_responder_id())?;
-        let res = self.attested_api_client.auth(&req.into())?;
+        let res = self
+            .attested_api_client
+            .auth_opt(&req.into(), self.call_option()?)?;
         let (peer_session, evidence) = self
             .enclave
             .peer_connect(&self.remote_responder_id(), res.into())?;
@@ -212,7 +262,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         };
 
         self.log_attested_call("fetch_blocks", |this| {
-            this.blockchain_api_client.get_blocks(&request)
+            this.blockchain_api_client
+                .get_blocks_opt(&request, this.call_option()?)
         })?
         .blocks
         .iter()
@@ -230,14 +281,17 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         };
 
         let default_block = blockchain::BlockId::default();
-        self.attested_call(|this| this.blockchain_api_client.get_blocks(&request))?
-            .blocks
-            .iter()
-            .map(|proto_block| {
-                BlockID::try_from(proto_block.id.as_ref().unwrap_or(&default_block))
-                    .map_err(ConnectionError::from)
-            })
-            .collect::<ConnectionResult<Vec<BlockID>>>()
+        self.attested_call(|this| {
+            this.blockchain_api_client
+                .get_blocks_opt(&request, this.call_option()?)
+        })?
+        .blocks
+        .iter()
+        .map(|proto_block| {
+            BlockID::try_from(proto_block.id.as_ref().unwrap_or(&default_block))
+                .map_err(ConnectionError::from)
+        })
+        .collect::<ConnectionResult<Vec<BlockID>>>()
     }
 
     fn fetch_block_height(&mut self) -> ConnectionResult<BlockIndex> {
@@ -245,7 +299,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
 
         Ok(self
             .log_attested_call("fetch_block_height", |this| {
-                this.blockchain_api_client.get_last_block_info(&())
+                this.blockchain_api_client
+                    .get_last_block_info_opt(&(), this.call_option()?)
             })?
             .index)
     }
@@ -254,7 +309,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         trace_time!(self.logger, "PeerConnection::fetch_block_info");
 
         let block_info = self.log_attested_call("fetch_block_info", |this| {
-            this.blockchain_api_client.get_last_block_info(&())
+            this.blockchain_api_client
+                .get_last_block_info_opt(&(), this.call_option()?)
         })?;
         Ok(block_info.into())
     }
@@ -278,7 +334,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
         };
 
         let response = self.log_attested_call("send_consensus_msg", |this| {
-            this.consensus_api_client.send_consensus_msg(&grpc_msg)
+            this.consensus_api_client
+                .send_consensus_msg_opt(&grpc_msg, this.call_option()?)
         })?;
         Ok(response)
     }
@@ -304,7 +361,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
         )?;
 
         self.log_attested_call("txs_for_peer", |this| {
-            this.consensus_api_client.peer_tx_propose(&request.into())
+            this.consensus_api_client
+                .peer_tx_propose_opt(&request.into(), this.call_option()?)
         })?;
 
         Ok(())
@@ -321,7 +379,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
         };
 
         let response = self.log_attested_call("get_txs", |this| {
-            this.consensus_api_client.get_txs(&request)
+            this.consensus_api_client
+                .get_txs_opt(&request, this.call_option()?)
         })?;
         match response.payload {
             Some(Payload::TxHashesNotInCache(not_in_cache)) => {
@@ -342,7 +401,8 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
 
     fn fetch_latest_msg(&mut self) -> Result<Option<ConsensusMsg>> {
         let response = self.log_attested_call("get_latest_msg", |this| {
-            this.consensus_api_client.get_latest_msg(&())
+            this.consensus_api_client
+                .get_latest_msg_opt(&(), this.call_option()?)
         })?;
         if response.payload.is_empty() {
             Ok(None)
@@ -350,6 +410,217 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
             let msg = deserialize::<ConsensusMsg>(response.payload.as_slice())?;
 
             Ok(Some(msg))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grpcio::{RpcContext, ServerBuilder, ServerCredentials, UnarySink};
+    use mc_attest_api::attest::{create_attested_api, AttestedApi, AuthMessage, Message};
+    use mc_common::logger::test_with_logger;
+    use mc_consensus_api::{
+        consensus_common::{
+            create_blockchain_api, BlockchainApi, BlocksResponse, LastBlockInfoResponse,
+            ProposeTxResponse,
+        },
+        consensus_peer::{
+            create_consensus_peer_api, ConsensusPeerApi, GetLatestMsgResponse, GetTxsResponse,
+        },
+    };
+    use mc_consensus_enclave_mock::ConsensusServiceMockEnclave;
+    use mc_consensus_scp::{
+        msg::{NominatePayload, Topic},
+        Msg, QuorumSet,
+    };
+    use mc_ledger_db::test_utils::get_mock_ledger;
+    use mc_peers_test_utils::test_node_id_and_signer;
+    use mc_util_grpc::send_result;
+    use std::{str::FromStr, sync::Mutex, time::Duration};
+
+    const CHAIN_ID: &str = "test";
+
+    /// Stands in for a remote node. It answers every call with an empty
+    /// response, and records the method and the peer authentication header of
+    /// each call it gets.
+    #[derive(Clone)]
+    struct RecordingPeer {
+        calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        logger: Logger,
+    }
+
+    impl RecordingPeer {
+        fn respond<T: Default>(&self, ctx: RpcContext, sink: UnarySink<T>) {
+            let method = String::from_utf8(ctx.method().to_vec()).unwrap();
+            let header = ctx
+                .request_headers()
+                .iter()
+                .find(|(name, _value)| *name == PEER_AUTH_HEADER)
+                .map(|(_name, value)| String::from_utf8(value.to_vec()).unwrap());
+            self.calls.lock().unwrap().push((method, header));
+
+            send_result(ctx, sink, Ok(T::default()), &self.logger)
+        }
+    }
+
+    impl AttestedApi for RecordingPeer {
+        fn auth(&mut self, ctx: RpcContext, _req: AuthMessage, sink: UnarySink<AuthMessage>) {
+            self.respond(ctx, sink)
+        }
+    }
+
+    impl BlockchainApi for RecordingPeer {
+        fn get_last_block_info(
+            &mut self,
+            ctx: RpcContext,
+            _req: (),
+            sink: UnarySink<LastBlockInfoResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+
+        fn get_blocks(
+            &mut self,
+            ctx: RpcContext,
+            _req: BlocksRequest,
+            sink: UnarySink<BlocksResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+    }
+
+    impl ConsensusPeerApi for RecordingPeer {
+        fn peer_tx_propose(
+            &mut self,
+            ctx: RpcContext,
+            _req: Message,
+            sink: UnarySink<ProposeTxResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+
+        fn send_consensus_msg(
+            &mut self,
+            ctx: RpcContext,
+            _req: GrpcConsensusMsg,
+            sink: UnarySink<ConsensusMsgResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+
+        fn get_latest_msg(
+            &mut self,
+            ctx: RpcContext,
+            _req: (),
+            sink: UnarySink<GetLatestMsgResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+
+        fn get_txs(
+            &mut self,
+            ctx: RpcContext,
+            _req: GrpcFetchTxsRequest,
+            sink: UnarySink<GetTxsResponse>,
+        ) {
+            self.respond(ctx, sink)
+        }
+    }
+
+    #[test_with_logger]
+    // Every call to a peer carries a token the peer can verify.
+    fn every_call_carries_a_peer_auth_token(logger: Logger) {
+        let peer = RecordingPeer {
+            calls: Default::default(),
+            logger: logger.clone(),
+        };
+        let env = Arc::new(Environment::new(1));
+        let mut server = ServerBuilder::new(env.clone())
+            .register_service(create_attested_api(peer.clone()))
+            .register_service(create_blockchain_api(peer.clone()))
+            .register_service(create_consensus_peer_api(peer.clone()))
+            .build()
+            .unwrap();
+        let port = server
+            .add_listening_port("127.0.0.1:0", ServerCredentials::insecure())
+            .unwrap();
+        server.start();
+
+        let (local_node_id, signer) = test_node_id_and_signer(1);
+        let signer = Arc::new(signer);
+        let uri = PeerUri::from_str(&format!("insecure-mcp://127.0.0.1:{port}/")).unwrap();
+        let remote_responder_id = uri.responder_id().unwrap();
+        let mut conn = PeerConnection::new(
+            ConsensusServiceMockEnclave::default(),
+            local_node_id.clone(),
+            signer.clone(),
+            CHAIN_ID.to_string(),
+            uri,
+            env,
+            logger,
+        );
+
+        let consensus_msg = ConsensusMsg::from_scp_msg(
+            &get_mock_ledger(1),
+            Msg::new(
+                local_node_id.clone(),
+                QuorumSet::empty(),
+                1,
+                Topic::Nominate(NominatePayload {
+                    X: Default::default(),
+                    Y: Default::default(),
+                }),
+            ),
+            &signer,
+        )
+        .unwrap();
+
+        // The first call attests to the peer before doing anything else.
+        conn.fetch_blocks(0..1).unwrap();
+        conn.fetch_block_ids(0..1).unwrap();
+        conn.fetch_block_height().unwrap();
+        conn.fetch_block_info().unwrap();
+        conn.send_consensus_msg(&consensus_msg).unwrap();
+        conn.send_propose_tx(&WellFormedEncryptedTx::default(), &local_node_id)
+            .unwrap();
+        // The call is made, and the empty response holds no transactions.
+        assert!(matches!(conn.fetch_txs(&[]), Err(Error::NotFound)));
+        conn.fetch_latest_msg().unwrap();
+
+        let calls = peer.calls.lock().unwrap().clone();
+        let methods: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "/attest.AttestedApi/Auth",
+                "/consensus_common.BlockchainAPI/GetBlocks",
+                "/consensus_common.BlockchainAPI/GetBlocks",
+                "/consensus_common.BlockchainAPI/GetLastBlockInfo",
+                "/consensus_common.BlockchainAPI/GetLastBlockInfo",
+                "/consensus_peer.ConsensusPeerAPI/SendConsensusMsg",
+                "/consensus_peer.ConsensusPeerAPI/PeerTxPropose",
+                "/consensus_peer.ConsensusPeerAPI/GetTxs",
+                "/consensus_peer.ConsensusPeerAPI/GetLatestMsg",
+            ]
+        );
+
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        for (method, header) in calls {
+            let header = header.unwrap_or_else(|| panic!("no token sent with {method}"));
+            let token = PeerAuthToken::from_str(&header).unwrap();
+            assert_eq!(token.sender(), &local_node_id.responder_id, "{method}");
+            assert_eq!(
+                token.verify(
+                    &local_node_id.public_key,
+                    CHAIN_ID,
+                    &remote_responder_id,
+                    now,
+                    Duration::from_secs(60),
+                ),
+                Ok(()),
+                "{method}"
+            );
         }
     }
 }

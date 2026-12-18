@@ -28,6 +28,7 @@ mc-util-grpc = { workspace = true }
 mc-util-serial = { workspace = true }
 mc-util-uri = { workspace = true }
 
+base64 = { workspace = true }
 crossbeam-channel = { workspace = true }
 displaydoc = { workspace = true }
 grpcio = { workspace = true, features = ["prost-codec"] }
@@ -36,7 +37,9 @@ retry = { workspace = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 
 [dev-dependencies]
+mc-common = { workspace = true, features = ["loggers"] }
 mc-connection-test-utils = { workspace = true }
+mc-consensus-enclave-mock = { workspace = true }
 mc-peers-test-utils = { workspace = true }
 
 rand = { workspace = true }

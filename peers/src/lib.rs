@@ -5,6 +5,7 @@
 #![allow(clippy::result_large_err)]
 extern crate alloc;
 
+mod auth;
 mod broadcast;
 mod connection;
 mod consensus_msg;
@@ -15,6 +16,7 @@ mod threaded_broadcaster_retry;
 mod traits;
 
 pub use crate::{
+    auth::{PeerAuthError, PeerAuthToken, PEER_AUTH_HEADER},
     broadcast::{Broadcast, MockBroadcast},
     connection::PeerConnection,
     consensus_msg::{

@@ -194,6 +194,8 @@ impl<
                 PeerConnection::new(
                     enclave.clone(),
                     local_node_id.clone(),
+                    config.msg_signer_key.clone(),
+                    config.chain_id.clone(),
                     peer_uri,
                     env.clone(),
                     logger.clone(),
