@@ -82,5 +82,6 @@ rand_core = { workspace = true }
 rand_hc = { workspace = true }
 serial_test = { workspace = true }
 tempfile = { workspace = true }
+yare = { workspace = true }
 
 curve25519-dalek = { workspace = true }
