@@ -35,6 +35,9 @@ pub enum PeerAuthFailure {
     /// Peer authentication token was made at {0}, too far from our time {1}
     ClockSkew(u64, u64),
 
+    /// Our time is not known, so no peer authentication token can be checked
+    ClockUnavailable,
+
     /// Invalid peer authentication token signature
     BadSignature,
 
@@ -58,6 +61,7 @@ impl PeerAuthFailure {
             Self::WrongReceiver(_) => "wrong_receiver",
             Self::UnknownPeer(_) => "unknown_peer",
             Self::ClockSkew(_, _) => "clock_skew",
+            Self::ClockUnavailable => "clock_unavailable",
             Self::BadSignature => "bad_signature",
             Self::SenderMismatch { .. } => "sender_mismatch",
         }
@@ -259,9 +263,13 @@ impl<TP: TimeProvider> PeerAuthenticator<TP> {
             .get(token.sender())
             .ok_or_else(|| PeerAuthFailure::UnknownPeer(token.sender().clone()))?;
 
-        // A clock that cannot be read counts as the unix epoch, which no token is
-        // close to.
-        let now = self.time_provider.since_epoch().unwrap_or_default();
+        // Accepted disclosure: under `Enforce` this tells a caller that names one of
+        // our peers that our clock cannot be read. It needs our system clock to be
+        // set before 1970, which is not expected to happen.
+        let now = self
+            .time_provider
+            .since_epoch()
+            .map_err(|_| PeerAuthFailure::ClockUnavailable)?;
         token.verify(
             public_key,
             &self.chain_id,
@@ -326,12 +334,13 @@ mod tests {
     const TOO_OLD: Duration = Duration::from_secs(NOW.as_secs() - MAX_CLOCK_SKEW.as_secs() - 1);
     const TOO_NEW: Duration = Duration::from_secs(NOW.as_secs() + MAX_CLOCK_SKEW.as_secs() + 1);
     const MODES: [PeerAuthMode; 3] = [PeerAuthMode::Off, PeerAuthMode::Log, PeerAuthMode::Enforce];
-    const REASONS: [&str; 7] = [
+    const REASONS: [&str; 8] = [
         "missing",
         "malformed",
         "wrong_receiver",
         "unknown_peer",
         "clock_skew",
+        "clock_unavailable",
         "bad_signature",
         "sender_mismatch",
     ];
@@ -548,6 +557,55 @@ mod tests {
         for metrics in [enforce.metrics, log.metrics, off.metrics] {
             for node_id in [2, 3, 4] {
                 assert_eq!(metrics.successes(&peer(node_id).0 .0), 0);
+            }
+        }
+    }
+
+    /// A clock that cannot be read.
+    #[derive(Clone)]
+    struct FailingTimeProvider;
+
+    impl TimeProvider for FailingTimeProvider {
+        type Error = String;
+
+        fn since_epoch(&self) -> Result<Duration, Self::Error> {
+            Err("no clock".to_string())
+        }
+    }
+
+    #[test_with_logger]
+    // Without our time no token is accepted, whatever time it was made at.
+    fn no_token_is_valid_when_our_time_is_unknown(logger: Logger) {
+        let (sender, signer) = peer(2);
+
+        for made_at in [Duration::ZERO, NOW] {
+            let call = headers(&token(&signer, CHAIN_ID, &sender, &local(), made_at));
+
+            for mode in [PeerAuthMode::Log, PeerAuthMode::Enforce] {
+                let metrics = PeerAuthMetrics::new();
+                let authenticator = PeerAuthenticator::new(
+                    mode,
+                    CHAIN_ID.to_string(),
+                    local(),
+                    [test_node_id_and_signer(2).0],
+                    MAX_CLOCK_SKEW,
+                    FailingTimeProvider,
+                    logger.clone(),
+                )
+                .with_metrics(metrics.clone());
+
+                let expected = match mode {
+                    PeerAuthMode::Enforce => Err(PeerAuthFailure::ClockUnavailable),
+                    PeerAuthMode::Off | PeerAuthMode::Log => Ok(None),
+                };
+                assert_eq!(
+                    authenticator.authenticate_headers(&call),
+                    expected,
+                    "{mode:?} {made_at:?}"
+                );
+                assert_eq!(metrics.failures("clock_unavailable"), 1, "{mode:?}");
+                assert_eq!(total_failures(&metrics), 1, "{mode:?}");
+                assert_eq!(metrics.successes(&sender.0), 0, "{mode:?}");
             }
         }
     }
