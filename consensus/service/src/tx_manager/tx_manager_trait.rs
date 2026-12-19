@@ -19,9 +19,9 @@ pub trait TxManager: Send {
     /// proposed by clients or peers go through `insert_proposed`.
     fn insert(&self, tx_context: TxContext) -> TxManagerResult<TxHash>;
 
-    /// Insert a transaction that was proposed to this node into the cache.
-    /// The transaction must be well-formed, and valid w.r.t. the current
-    /// ledger. A transaction that is not valid is not cached.
+    /// Insert a transaction that was proposed to this node into the cache,
+    /// after checking that it is well-formed and valid w.r.t. the current
+    /// ledger. A transaction that fails either check is not cached.
     ///
     /// If the transaction is already cached, it stays cached, and the result
     /// says whether it is still valid.

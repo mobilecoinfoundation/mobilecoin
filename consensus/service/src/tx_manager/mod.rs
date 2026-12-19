@@ -187,8 +187,8 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
         Ok(tx_hash)
     }
 
-    /// Insert a transaction that was proposed to this node into the cache.
-    /// The transaction must be well-formed, and valid w.r.t. the current
+    /// Insert a transaction that was proposed to this node into the cache,
+    /// after checking that it is well-formed and valid w.r.t. the current
     /// ledger.
     fn insert_proposed(&self, tx_context: TxContext) -> TxManagerResult<TxHash> {
         let tx_hash = tx_context.tx_hash;
@@ -201,14 +201,7 @@ impl<E: ConsensusEnclave + Send, UI: UntrustedInterfaces + Send> TxManager
         }
 
         let new_entry = self.is_well_formed(tx_context)?;
-
-        // Anyone can propose a transaction, and a cached transaction is only
-        // removed once its tombstone block is reached. A transaction that is
-        // not valid can never be added to a block, so it is not cached: a
-        // proposer would otherwise fill the cache for free, for example with
-        // transactions that spend an already spent input.
         self.is_valid(new_entry.context.clone())?;
-
         self.store(tx_hash, new_entry);
 
         Ok(tx_hash)
