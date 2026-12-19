@@ -8,6 +8,7 @@ use mc_util_metrics::{
 lazy_static::lazy_static! {
     pub static ref OP_COUNTERS: OpMetrics = OpMetrics::new_and_registered("consensus_scp");
     pub static ref TX_VALIDATION_ERROR_COUNTER: TxValidationErrorMetrics = TxValidationErrorMetrics::new_and_registered();
+    pub static ref PEER_AUTH_METRICS: PeerAuthMetrics = PeerAuthMetrics::new_and_registered();
     pub static ref PENDING_VALUE_PROCESSING_TIME: Histogram = register_histogram!(
         "pending_value_processing_time",
         "Time from receiving a value until it is externalized (in seconds)",
@@ -161,5 +162,99 @@ impl Collector for TxValidationErrorMetrics {
     }
     fn collect(&self) -> Vec<MetricFamily> {
         self.counters.collect()
+    }
+}
+
+/// PeerAuthMetrics keeps track of how the peer authentication tokens sent with
+/// calls to the peer port fared. This cannot use the standard OpMetrics since
+/// failures are counted per reason and successes per peer.
+#[derive(Clone)]
+pub struct PeerAuthMetrics {
+    /// Calls that came without a valid token, by reason.
+    failures: IntCounterVec,
+
+    /// Calls that came with a valid token, by the peer that sent it. Only
+    /// configured peers can have a valid token, so the label is bounded.
+    successes: IntCounterVec,
+}
+
+impl PeerAuthMetrics {
+    pub fn new() -> Self {
+        Self {
+            failures: IntCounterVec::new(
+                Opts::new(
+                    "consensus_service_peer_auth_failures",
+                    "Calls to the peer port without a valid peer authentication token",
+                ),
+                &["reason"],
+            )
+            .unwrap(),
+            successes: IntCounterVec::new(
+                Opts::new(
+                    "consensus_service_peer_auth_successes",
+                    "Calls to the peer port with a valid peer authentication token",
+                ),
+                &["peer"],
+            )
+            .unwrap(),
+        }
+    }
+
+    // Nothing uses the peer authenticator yet, and it is the only user of this.
+    #[allow(dead_code)]
+    pub fn new_and_registered() -> Self {
+        let metrics = Self::new();
+        register(Box::new(metrics.clone()))
+            .expect("PeerAuthMetrics registration on Prometheus failed.");
+
+        metrics
+    }
+
+    pub fn inc_failure(&self, reason: &str) {
+        self.failures.with_label_values(&[reason]).inc();
+    }
+
+    pub fn inc_success(&self, peer: &str) {
+        self.successes.with_label_values(&[peer]).inc();
+    }
+
+    /// Start counting successes for a peer, at zero.
+    pub fn track_peer(&self, peer: &str) {
+        self.successes.with_label_values(&[peer]);
+    }
+
+    /// The number of failures counted for a reason.
+    #[cfg(test)]
+    pub fn failures(&self, reason: &str) -> u64 {
+        self.failures.with_label_values(&[reason]).get()
+    }
+
+    /// The peers successes are counted for, sorted.
+    #[cfg(test)]
+    pub fn tracked_peers(&self) -> Vec<String> {
+        let mut peers: Vec<String> = self
+            .successes
+            .collect()
+            .iter()
+            .flat_map(|family| family.get_metric())
+            .map(|metric| metric.get_label()[0].value().to_string())
+            .collect();
+        peers.sort();
+        peers
+    }
+
+    /// The number of successes counted for a peer.
+    #[cfg(test)]
+    pub fn successes(&self, peer: &str) -> u64 {
+        self.successes.with_label_values(&[peer]).get()
+    }
+}
+
+impl Collector for PeerAuthMetrics {
+    fn desc(&self) -> Vec<&Desc> {
+        [self.failures.desc(), self.successes.desc()].concat()
+    }
+    fn collect(&self) -> Vec<MetricFamily> {
+        [self.failures.collect(), self.successes.collect()].concat()
     }
 }
