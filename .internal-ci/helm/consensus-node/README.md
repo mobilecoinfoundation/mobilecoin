@@ -118,3 +118,20 @@ Launch Helm chart
 helm upgrade consensus-node-1 oci://ghcr.io/mobilecoin/charts/consensus-node \
   -i -n <namespace> --version <semver> -f values.yaml
 ```
+
+### Peer authentication
+
+A consensus node sends a signed token with every call it makes to a peer. The token is signed with the node's message signing key, so the receiving node can check it against the `consensus-msg-key` it has for that peer in its network config.
+
+`node.config.peerAuth` selects what a node does with the calls it receives on its peer port:
+
+| Value | Calls without a valid token |
+|---|---|
+| `off` | Let through. Tokens are not looked at. |
+| `log` (default) | Let through, and counted. |
+| `enforce` | Rejected. |
+
+Before setting `enforce`, check that every one of your peers sends valid tokens:
+
+- `consensus_service_peer_auth_successes{peer="<peer responder id>"}` counts the calls with a valid token from each peer in `broadcast_peers` and `known_peers`. A peer that stays at 0 is not sending valid tokens, or does not call this node at all.
+- `consensus_service_peer_auth_failures{reason="..."}` counts the calls that would be rejected. `missing` is a caller that sends no token, such as a node on an older release. `clock_skew` means the clocks of the two nodes are more than 5 minutes apart. `clock_unavailable` means this node could not read its own clock. `unknown_peer` is a node that calls this node but is not in its network config: add it to `known_peers` before enforcing, or its calls are rejected. The metric gives only the reason; which node it is appears in the node's debug log.

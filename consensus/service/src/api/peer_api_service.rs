@@ -3,7 +3,7 @@
 //! Serves node-to-node gRPC requests.
 
 use crate::{
-    api::peer_service_error::PeerServiceError,
+    api::{peer_authenticator::PeerAuthenticator, peer_service_error::PeerServiceError},
     background_work_queue::BackgroundWorkQueueSenderFn,
     consensus_msg_verifier::{ConsensusMsgVerificationError, ConsensusMsgVerifier},
     consensus_service::{IncomingConsensusMsg, ProposeTxCallback},
@@ -72,6 +72,9 @@ pub struct PeerApiService {
     /// independently of which peer forwarded the message.
     consensus_msg_verifier: Arc<ConsensusMsgVerifier>,
 
+    /// Tells which of our peers a call is from.
+    peer_authenticator: Arc<PeerAuthenticator>,
+
     /// Logger.
     logger: Logger,
 }
@@ -90,6 +93,7 @@ impl PeerApiService {
     /// * `known_responder_ids` - Messages from peers not on this "whitelist"
     ///   are ignored.
     /// * `consensus_msg_verifier` - Enforces configured issuer key bindings.
+    /// * `peer_authenticator` - Tells which of our peers a call is from.
     /// * `logger` - Logger.
     pub fn new(
         consensus_enclave: Arc<dyn ConsensusEnclave + Send + Sync>,
@@ -100,6 +104,7 @@ impl PeerApiService {
         fetch_latest_msg_fn: FetchLatestMsgFn,
         known_responder_ids: Vec<ResponderId>,
         consensus_msg_verifier: Arc<ConsensusMsgVerifier>,
+        peer_authenticator: Arc<PeerAuthenticator>,
         logger: Logger,
     ) -> Self {
         Self {
@@ -111,6 +116,7 @@ impl PeerApiService {
             fetch_latest_msg_fn,
             known_responder_ids,
             consensus_msg_verifier,
+            peer_authenticator,
             logger,
         }
     }
@@ -257,9 +263,13 @@ impl ConsensusPeerApi for PeerApiService {
     ) {
         let _timer = SVC_COUNTERS.req(&ctx);
 
-        let enclave_msg: EnclaveMessage<PeerSession> = request.into();
-
         mc_common::logger::scoped_global_logger(&rpc_logger(&ctx, &self.logger), |logger| {
+            if let Err(err) = self.peer_authenticator.authenticate_peer(&ctx) {
+                return send_result(ctx, sink, Err(err), logger);
+            }
+
+            let enclave_msg: EnclaveMessage<PeerSession> = request.into();
+
             let result: Result<ProposeTxResponse, RpcStatus> =
                 match self.handle_tx_propose(enclave_msg, logger) {
                     Ok(num_blocks) => Ok(ProposeTxResponse {
@@ -286,6 +296,11 @@ impl ConsensusPeerApi for PeerApiService {
     ) {
         let _timer = SVC_COUNTERS.req(&ctx);
         mc_common::logger::scoped_global_logger(&rpc_logger(&ctx, &self.logger), |logger| {
+            let authenticated_peer = match self.peer_authenticator.authenticate_peer(&ctx) {
+                Ok(authenticated_peer) => authenticated_peer,
+                Err(err) => return send_result(ctx, sink, Err(err), logger),
+            };
+
             // The peer who delivered this message to us.
             let from_responder_id = match ResponderId::from_str(&request.from_responder_id) {
                 Ok(responder_id) => responder_id,
@@ -299,6 +314,13 @@ impl ConsensusPeerApi for PeerApiService {
                     return;
                 }
             };
+
+            if let Err(failure) = self
+                .peer_authenticator
+                .check_sender(authenticated_peer.as_ref(), &from_responder_id)
+            {
+                return send_result(ctx, sink, Err(failure.into()), logger);
+            }
 
             let consensus_msg: mc_peers::ConsensusMsg =
                 match deserialize(request.payload.as_slice()) {
@@ -353,6 +375,10 @@ impl ConsensusPeerApi for PeerApiService {
     ) {
         let _timer = SVC_COUNTERS.req(&ctx);
         mc_common::logger::scoped_global_logger(&rpc_logger(&ctx, &self.logger), |logger| {
+            if let Err(err) = self.peer_authenticator.authenticate_peer(&ctx) {
+                return send_result(ctx, sink, Err(err), logger);
+            }
+
             let payload = if let Some(latest_msg) = (self.fetch_latest_msg_fn)() {
                 mc_util_serial::serialize(&latest_msg).expect("Failed serializing consensus msg")
             } else {
@@ -373,6 +399,10 @@ impl ConsensusPeerApi for PeerApiService {
     ) {
         let _timer = SVC_COUNTERS.req(&ctx);
         mc_common::logger::scoped_global_logger(&rpc_logger(&ctx, &self.logger), |logger| {
+            if let Err(err) = self.peer_authenticator.authenticate_peer(&ctx) {
+                return send_result(ctx, sink, Err(err), logger);
+            }
+
             let mut tx_hashes: Vec<TxHash> = Vec::new();
             for tx_hash_bytes in request.tx_hashes.iter() {
                 match TxHash::try_from(&tx_hash_bytes[..]) {
@@ -414,10 +444,15 @@ impl ConsensusPeerApi for PeerApiService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{background_work_queue::BackgroundWorkQueueError, tx_manager::MockTxManager};
+    use crate::{
+        api::peer_authenticator::test_utils::{call_option_with_token, peer_authenticator},
+        background_work_queue::BackgroundWorkQueueError,
+        counters::PeerAuthMetrics,
+        tx_manager::MockTxManager,
+    };
     use grpcio::{
-        ChannelBuilder, Environment, Error::RpcFailure, RpcStatusCode, Server, ServerBuilder,
-        ServerCredentials,
+        CallOption, ChannelBuilder, Environment, Error::RpcFailure, RpcStatusCode, Server,
+        ServerBuilder, ServerCredentials,
     };
     use mc_blockchain_types::Block;
     use mc_common::{logger::test_with_logger, NodeID};
@@ -429,6 +464,7 @@ mod tests {
         msg::{NominatePayload, Topic::Nominate},
         Msg, QuorumSet,
     };
+    use mc_consensus_service_config::PeerAuthMode;
     use mc_crypto_keys::{Ed25519Pair, Ed25519Private};
     use mc_ledger_db::MockLedger;
     use mc_util_from_random::FromRandom;
@@ -518,6 +554,7 @@ mod tests {
             get_fetch_latest_msg_fn(),
             known_responder_ids,
             Arc::new(ConsensusMsgVerifier::new([])),
+            peer_authenticator(PeerAuthMode::Log, [], &logger).0,
             logger,
         );
 
@@ -594,6 +631,7 @@ mod tests {
             get_fetch_latest_msg_fn(),
             known_responder_ids.clone(),
             get_consensus_msg_verifier(known_responder_ids[0].clone(), &node_a_signer_key),
+            peer_authenticator(PeerAuthMode::Log, [], &logger).0,
             logger,
         );
 
@@ -662,6 +700,7 @@ mod tests {
             get_fetch_latest_msg_fn(),
             known_responder_ids.clone(),
             Arc::new(ConsensusMsgVerifier::new([])),
+            peer_authenticator(PeerAuthMode::Log, [], &logger).0,
             logger,
         );
 
@@ -712,6 +751,7 @@ mod tests {
             get_fetch_latest_msg_fn(),
             known_responder_ids.clone(),
             get_consensus_msg_verifier(known_responder_ids[0].clone(), &node_a_signer_key),
+            peer_authenticator(PeerAuthMode::Log, [], &logger).0,
             logger,
         );
 
@@ -788,6 +828,7 @@ mod tests {
             // The issuer is configured but reachable through this relay only.
             vec![relay.responder_id.clone()],
             verifier,
+            peer_authenticator(PeerAuthMode::Log, [], &logger).0,
             logger,
         );
         let (client, _server) = get_client_server(instance);
@@ -855,9 +896,227 @@ mod tests {
         assert_eq!(received[1].consensus_msg.as_ref(), &valid);
     }
 
-    // TODO: fetch_latest_msg
+    /// A service whose only peer is `relay`, as node 22 of the test nodes.
+    struct AuthenticatedService {
+        client: ConsensusPeerApiClient,
+        _server: Server,
+        /// The consensus messages the service passed on.
+        received: Arc<Mutex<Vec<IncomingConsensusMsg>>>,
+        /// What the service's peer authenticator counted.
+        metrics: PeerAuthMetrics,
+        relay: NodeID,
+        relay_signer: Ed25519Pair,
+        /// A request with a consensus message from `relay`.
+        consensus_msg: ConsensusMsg,
+    }
 
-    // TODO: fetch_txs
+    /// Start a service with the given peer authentication mode.
+    ///
+    /// With `handles_calls` the enclave, ledger and transaction manager answer
+    /// the calls the service makes to them. Without it, such a call panics.
+    fn get_authenticated_service(
+        mode: PeerAuthMode,
+        handles_calls: bool,
+        logger: Logger,
+    ) -> AuthenticatedService {
+        use mc_peers_test_utils::{create_consensus_msg, test_node_id_and_signer};
 
-    // TODO: peer_tx_propose
+        let (mut consensus_enclave, mut ledger, mut tx_manager) = get_mocks();
+        if handles_calls {
+            consensus_enclave
+                .expect_peer_tx_propose()
+                .returning(|_| Ok(vec![]));
+            ledger.expect_num_blocks().return_const(Ok(1));
+            tx_manager
+                .expect_encrypt_for_peer()
+                .returning(|_, _, _| Ok(EnclaveMessage::default()));
+        }
+
+        let (relay, relay_signer) = test_node_id_and_signer(22);
+        let (authenticator, metrics) = peer_authenticator(mode, [relay.clone()], &logger);
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let sender_received = received.clone();
+        let instance = PeerApiService::new(
+            Arc::new(consensus_enclave),
+            Arc::new(ledger),
+            Arc::new(tx_manager),
+            Arc::new(move |msg| {
+                sender_received.lock().unwrap().push(msg);
+                Ok(())
+            }),
+            get_scp_client_value_sender(),
+            get_fetch_latest_msg_fn(),
+            vec![relay.responder_id.clone()],
+            Arc::new(ConsensusMsgVerifier::new([relay.clone()])),
+            authenticator,
+            logger,
+        );
+        let (client, server) = get_client_server(instance);
+
+        let consensus_msg = ConsensusMsg {
+            from_responder_id: relay.responder_id.to_string(),
+            payload: mc_util_serial::serialize(&create_consensus_msg(
+                &mc_ledger_db::test_utils::get_mock_ledger(1),
+                relay.clone(),
+                QuorumSet::empty(),
+                1,
+                "value",
+                &relay_signer,
+            ))
+            .unwrap(),
+        };
+
+        AuthenticatedService {
+            client,
+            _server: server,
+            received,
+            metrics,
+            relay,
+            relay_signer,
+            consensus_msg,
+        }
+    }
+
+    /// Make each of the four calls of the peer API, with the given options.
+    fn call_each_rpc(
+        service: &AuthenticatedService,
+        call_option: impl Fn() -> CallOption,
+    ) -> Vec<(&'static str, Result<(), grpcio::Error>)> {
+        let client = &service.client;
+        vec![
+            (
+                "peer_tx_propose",
+                client
+                    .peer_tx_propose_opt(&Message::default(), call_option())
+                    .map(|_| ()),
+            ),
+            (
+                "send_consensus_msg",
+                client
+                    .send_consensus_msg_opt(&service.consensus_msg, call_option())
+                    .map(|response| assert_eq!(response.result(), ConsensusMsgResult::Ok)),
+            ),
+            (
+                "get_latest_msg",
+                client.get_latest_msg_opt(&(), call_option()).map(|_| ()),
+            ),
+            (
+                "get_txs",
+                client
+                    .get_txs_opt(&GetTxsRequest::default(), call_option())
+                    .map(|_| ()),
+            ),
+        ]
+    }
+
+    /// The call was rejected as unauthenticated, with `reason` in the message.
+    fn assert_unauthenticated(result: Result<(), grpcio::Error>, reason: &str, call: &str) {
+        match result {
+            Err(RpcFailure(status)) => {
+                assert_eq!(status.code(), RpcStatusCode::UNAUTHENTICATED, "{call}");
+                assert!(status.message().contains(reason), "{call}: {status:?}");
+            }
+            result => panic!("{call} was not rejected: {result:?}"),
+        }
+    }
+
+    #[test_with_logger]
+    // When enforcing, a call without a valid token is rejected before anything
+    // is done with it.
+    fn test_enforce_rejects_calls_without_a_valid_token(logger: Logger) {
+        use mc_peers_test_utils::test_node_id_and_signer;
+
+        let service = get_authenticated_service(PeerAuthMode::Enforce, false, logger);
+
+        for (call, result) in call_each_rpc(&service, CallOption::default) {
+            assert_unauthenticated(result, "No peer authentication token", call);
+        }
+        assert_eq!(service.metrics.failures("missing"), 4);
+
+        // Anyone can make a token in the name of our peer, but not sign it.
+        let (_, attacker_signer) = test_node_id_and_signer(44);
+        let forged = || call_option_with_token(&attacker_signer, &service.relay.responder_id);
+        for (call, result) in call_each_rpc(&service, forged) {
+            assert_unauthenticated(result, "Invalid peer authentication token signature", call);
+        }
+        assert_eq!(service.metrics.failures("bad_signature"), 4);
+
+        assert!(service.received.lock().unwrap().is_empty());
+        assert_eq!(service.metrics.successes(&service.relay.responder_id.0), 0);
+    }
+
+    #[test_with_logger]
+    // When enforcing, calls with a valid token from a peer are handled.
+    fn test_enforce_accepts_calls_with_a_valid_token(logger: Logger) {
+        let service = get_authenticated_service(PeerAuthMode::Enforce, true, logger);
+        let relay_id = &service.relay.responder_id;
+
+        let valid = || call_option_with_token(&service.relay_signer, relay_id);
+        for (call, result) in call_each_rpc(&service, valid) {
+            result.unwrap_or_else(|err| panic!("{call} failed: {err:?}"));
+        }
+        assert_eq!(service.metrics.successes(&relay_id.0), 4);
+
+        let received = service.received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(&received[0].from_responder_id, relay_id);
+    }
+
+    #[test_with_logger]
+    // When enforcing, a peer cannot deliver a consensus message in the name of
+    // another node.
+    fn test_enforce_rejects_consensus_msg_with_another_sender(logger: Logger) {
+        let mut service = get_authenticated_service(PeerAuthMode::Enforce, true, logger);
+        service.consensus_msg.from_responder_id = "node33.test.com:8443".to_string();
+
+        let result = service
+            .client
+            .send_consensus_msg_opt(
+                &service.consensus_msg,
+                call_option_with_token(&service.relay_signer, &service.relay.responder_id),
+            )
+            .map(|_| ());
+        assert_unauthenticated(
+            result,
+            "Call names node33.test.com:8443 as its sender",
+            "send_consensus_msg",
+        );
+        assert_eq!(service.metrics.failures("sender_mismatch"), 1);
+        assert!(service.received.lock().unwrap().is_empty());
+    }
+
+    #[test_with_logger]
+    // When logging, calls are handled whether or not they come with a valid
+    // token, and what would have been rejected is counted.
+    fn test_log_handles_every_call(logger: Logger) {
+        let mut service = get_authenticated_service(PeerAuthMode::Log, true, logger);
+        let relay_id = service.relay.responder_id.clone();
+
+        // A peer that does not send tokens.
+        for (call, result) in call_each_rpc(&service, CallOption::default) {
+            result.unwrap_or_else(|err| panic!("{call} failed: {err:?}"));
+        }
+        assert_eq!(service.metrics.failures("missing"), 4);
+        assert_eq!(service.received.lock().unwrap().len(), 1);
+
+        // A peer that does.
+        let valid = || call_option_with_token(&service.relay_signer, &relay_id);
+        for (call, result) in call_each_rpc(&service, valid) {
+            result.unwrap_or_else(|err| panic!("{call} failed: {err:?}"));
+        }
+        assert_eq!(service.metrics.successes(&relay_id.0), 4);
+        assert_eq!(service.received.lock().unwrap().len(), 2);
+
+        // A consensus message whose request names another sender than the token
+        // goes where it went before there were tokens: this sender is not a peer
+        // we broadcast to.
+        service.consensus_msg.from_responder_id = "node33.test.com:8443".to_string();
+        let response = service
+            .client
+            .send_consensus_msg_opt(&service.consensus_msg, valid())
+            .unwrap();
+        assert_eq!(response.result(), ConsensusMsgResult::UnknownPeer);
+        assert_eq!(service.metrics.failures("sender_mismatch"), 1);
+        assert_eq!(service.received.lock().unwrap().len(), 2);
+    }
 }

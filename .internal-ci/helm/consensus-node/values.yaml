@@ -60,6 +60,11 @@ node:
     clientHostname: ''
     peerHostname: ''
     blockVersion: '4'
+    # What to do with calls to the peer port that do not prove they come from one
+    # of the peers in the network config: 'off', 'log' (count them) or 'enforce'
+    # (reject them). When empty, the node's own default applies. See "Peer
+    # authentication" in the README before enforcing.
+    peerAuth: ''
     # When true we don't start the consensus or ledger-distribution services,
     # just run ledger-from-archive and wait.
     ledgerFromArchiveOnly: false

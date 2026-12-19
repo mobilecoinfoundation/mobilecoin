@@ -161,7 +161,7 @@ impl PeerAuthenticator {
 
     /// Count into the given metrics, not into the ones the node exports.
     #[cfg(test)]
-    fn with_metrics(mut self, metrics: PeerAuthMetrics) -> Self {
+    pub(crate) fn with_metrics(mut self, metrics: PeerAuthMetrics) -> Self {
         self.metrics = metrics;
         self.track_peers();
         self
@@ -311,6 +311,59 @@ impl Authenticator for PeerAuthenticator {
             Ok(None) => Ok(ANONYMOUS_USER.to_owned()),
             Err(failure) => Err(AuthenticatorError::Other(failure.to_string())),
         }
+    }
+}
+
+/// Helpers for the tests of the services that use a [PeerAuthenticator].
+#[cfg(test)]
+pub(crate) mod test_utils {
+    use super::*;
+    use grpcio::CallOption;
+    use mc_common::time::SystemTimeProvider;
+    use mc_crypto_keys::Ed25519Pair;
+    use mc_peers_test_utils::test_node_id_and_signer;
+    use std::sync::Arc;
+
+    pub const CHAIN_ID: &str = "test";
+
+    /// The responder ID of the node the authenticator is for.
+    pub fn local_responder_id() -> ResponderId {
+        test_node_id_and_signer(1).0.responder_id
+    }
+
+    /// An authenticator for a node with the given peers, and the metrics it
+    /// counts into.
+    pub fn peer_authenticator(
+        mode: PeerAuthMode,
+        peers: impl IntoIterator<Item = NodeID>,
+        logger: &Logger,
+    ) -> (Arc<PeerAuthenticator>, PeerAuthMetrics) {
+        let metrics = PeerAuthMetrics::new();
+        let authenticator = PeerAuthenticator::new(
+            mode,
+            CHAIN_ID.to_string(),
+            local_responder_id(),
+            peers,
+            Duration::from_secs(300),
+            SystemTimeProvider,
+            logger.clone(),
+        )
+        .with_metrics(metrics.clone());
+        (Arc::new(authenticator), metrics)
+    }
+
+    /// The options of a call that comes with a token in the name of `sender`,
+    /// made now for the node the authenticator is for and signed with
+    /// `signer`.
+    pub fn call_option_with_token(signer: &Ed25519Pair, sender: &ResponderId) -> CallOption {
+        let now = SystemTimeProvider.since_epoch().unwrap();
+        let token =
+            PeerAuthToken::sign(signer, CHAIN_ID, sender, &local_responder_id(), now).unwrap();
+        let mut builder = MetadataBuilder::new();
+        builder
+            .add_str(PEER_AUTH_HEADER, &token.to_string())
+            .unwrap();
+        CallOption::default().headers(builder.build())
     }
 }
 

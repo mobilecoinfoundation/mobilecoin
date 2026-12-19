@@ -198,6 +198,53 @@ mod peer_tests {
             }
         }
     }
+
+    #[test_with_logger]
+    // On the peer port the service is given a peer authenticator. Calls without a
+    // valid peer authentication token are rejected only when it is enforcing, and
+    // only the others reach the enclave.
+    fn test_peer_authenticator(logger: Logger) {
+        use crate::api::peer_authenticator::test_utils::{
+            call_option_with_token, peer_authenticator,
+        };
+        use assert_matches::assert_matches;
+        use mc_consensus_service_config::PeerAuthMode;
+        use mc_peers_test_utils::test_node_id_and_signer;
+
+        let (peer, peer_signer) = test_node_id_and_signer(2);
+        let get_client_server = |mode, expected_enclave_calls| {
+            let mut enclave = MockConsensusEnclave::new();
+            enclave
+                .expect_peer_accept()
+                .times(expected_enclave_calls)
+                .returning(|_| Ok((Default::default(), Default::default())));
+            let (authenticator, _metrics) = peer_authenticator(mode, [peer.clone()], &logger);
+            get_client_server(AttestedApiService::<PeerSession>::new(
+                "local".to_string(),
+                Arc::new(enclave),
+                authenticator,
+                logger.clone(),
+            ))
+        };
+        let request = AuthMessage::default();
+
+        let (client, _server) = get_client_server(PeerAuthMode::Enforce, 1);
+        assert_matches!(
+            client.auth(&request),
+            Err(GrpcError::RpcFailure(rpc_status))
+                if rpc_status.code() == RpcStatusCode::UNAUTHENTICATED
+                    && rpc_status.message().contains("No peer authentication token")
+        );
+        client
+            .auth_opt(
+                &request,
+                call_option_with_token(&peer_signer, &peer.responder_id),
+            )
+            .unwrap();
+
+        let (client, _server) = get_client_server(PeerAuthMode::Log, 1);
+        client.auth(&request).unwrap();
+    }
 }
 
 #[cfg(test)]

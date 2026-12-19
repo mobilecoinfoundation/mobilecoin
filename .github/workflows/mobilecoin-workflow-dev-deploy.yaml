@@ -112,6 +112,7 @@ jobs:
             clientHostname: node${{ matrix.release.instance }}.${{ inputs.namespace }}.development.mobilecoin.com
             peerHostname: peer${{ matrix.release.instance }}.${{ inputs.namespace }}.development.mobilecoin.com
             blockVersion: ${{ inputs.block_version }}
+            peerAuth: enforce
 
           persistence:
             enabled: false

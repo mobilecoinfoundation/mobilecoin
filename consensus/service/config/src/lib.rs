@@ -131,6 +131,16 @@ pub struct Config {
     /// config setting to match.
     #[clap(long, default_value = "10000", env = "MC_CLIENT_TRACKING_CAPACITY")]
     pub client_tracking_capacity: usize,
+
+    /// What to do with the peer authentication tokens of the calls other
+    /// nodes make to our peer port.
+    #[clap(long, value_enum, default_value_t = PeerAuthMode::Log, env = "MC_PEER_AUTH")]
+    pub peer_auth: PeerAuthMode,
+
+    /// How far the time a peer authentication token was made at may be from
+    /// our time, in either direction, in seconds.
+    #[clap(long, default_value = "300", value_parser = parse_duration_in_seconds, env = "MC_PEER_AUTH_MAX_CLOCK_SKEW")]
+    pub peer_auth_max_clock_skew: Duration,
 }
 
 impl Config {
@@ -215,6 +225,8 @@ mod tests {
             tokens_path: None,
             block_version: BlockVersion::ZERO,
             client_tracking_capacity: 4096,
+            peer_auth: PeerAuthMode::Log,
+            peer_auth_max_clock_skew: Duration::from_secs(300),
         };
 
         assert_eq!(
@@ -282,6 +294,8 @@ mod tests {
             tokens_path: None,
             block_version: BlockVersion::ZERO,
             client_tracking_capacity: 4096,
+            peer_auth: PeerAuthMode::Log,
+            peer_auth_max_clock_skew: Duration::from_secs(300),
         };
 
         assert_eq!(
@@ -316,6 +330,43 @@ mod tests {
             config.peer_listen_uri,
             PeerUri::from_str("mcp://0.0.0.0:8443/?tls-chain=./public/attest/test_certs/selfsigned_mobilecoin.crt&tls-key=./public/attest/test_certs/selfsigned_mobilecoin.key").unwrap()
         );
+    }
+
+    #[test]
+    fn test_peer_auth_settings() {
+        let parse = |peer_auth_args: &[&str]| {
+            let required_args = [
+                "consensus_service",
+                "--chain-id=local",
+                "--peer-responder-id=localhost:8081",
+                "--client-responder-id=localhost:3223",
+                "--msg-signer-key=MC4CAQAwBQYDK2VwBCIEIC50QXQll2Y9qxztvmsUgcBBIxkmk7EQjxzQTa926bKo",
+                "--network=network.toml",
+                "--ledger-path=ledger",
+                "--sealed-block-signing-key=key",
+            ];
+            Config::try_parse_from(required_args.iter().chain(peer_auth_args))
+        };
+
+        // Until it is set, tokens are checked and nothing is rejected.
+        let config = parse(&[]).unwrap();
+        assert_eq!(config.peer_auth, PeerAuthMode::Log);
+        assert_eq!(config.peer_auth_max_clock_skew, Duration::from_secs(300));
+
+        for (arg, mode) in [
+            ("off", PeerAuthMode::Off),
+            ("log", PeerAuthMode::Log),
+            ("enforce", PeerAuthMode::Enforce),
+        ] {
+            let config = parse(&["--peer-auth", arg]).unwrap();
+            assert_eq!(config.peer_auth, mode);
+            assert_eq!(mode.to_string(), arg);
+        }
+
+        let config = parse(&["--peer-auth-max-clock-skew", "60"]).unwrap();
+        assert_eq!(config.peer_auth_max_clock_skew, Duration::from_secs(60));
+
+        assert!(parse(&["--peer-auth", "on"]).is_err());
     }
 
     #[test]
