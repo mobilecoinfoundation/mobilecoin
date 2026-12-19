@@ -8,6 +8,9 @@ mod blockchain_api_service;
 mod client_api_service;
 mod grpc_error;
 mod peer_api_service;
+// Nothing uses the peer authenticator yet.
+#[allow(dead_code)]
+mod peer_authenticator;
 mod peer_service_error;
 
 pub use attested_api_service::AttestedApiService;

@@ -5,12 +5,14 @@
 
 mod error;
 mod network;
+mod peer_auth;
 mod signer_identity;
 mod tokens;
 
 pub use crate::{
     error::Error,
     network::{NetworkConfig, NETWORK_CONFIG_VERSION},
+    peer_auth::PeerAuthMode,
     signer_identity::{Error as SignerIdentityError, SignerIdentity, SignerIdentityMap},
     tokens::TokensConfig,
 };
