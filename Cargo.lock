@@ -4291,6 +4291,7 @@ dependencies = [
 name = "mc-consensus-service"
 version = "7.3.0"
 dependencies = [
+ "assert_matches",
  "base64 0.23.1",
  "chrono",
  "clap 4.6.7",

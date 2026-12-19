@@ -66,6 +66,7 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 mc-sgx-build = { workspace = true }
 
 [dev-dependencies]
+assert_matches = { workspace = true }
 mc-account-keys = { workspace = true }
 mc-common = { workspace = true, features = ["loggers"] }
 mc-consensus-enclave-mock = { workspace = true }

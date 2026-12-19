@@ -9,6 +9,9 @@ data:
   MC_BLOCK_VERSION: {{ .Values.node.config.blockVersion | squote }}
   MC_CLIENT_RESPONDER_ID: "{{ .Values.node.config.clientHostname }}:443"
   MC_PEER_RESPONDER_ID: "{{ .Values.node.config.peerHostname }}:443"
+  {{- if .Values.node.config.peerAuth }}
+  MC_PEER_AUTH: {{ .Values.node.config.peerAuth | squote }}
+  {{- end }}
   {{- if .Values.node.config.ledgerFromArchiveOnly }}
   MC_LEDGER_FROM_ARCHIVE_ONLY: "true"
   {{- end }}

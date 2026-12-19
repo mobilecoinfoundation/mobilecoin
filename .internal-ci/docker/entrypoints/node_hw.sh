@@ -28,6 +28,9 @@
 # MC_CLIENT_LISTEN_URI
 #   default insecure-mc://0.0.0.0:3223/
 #   tls example mc://0.0.0.0:3223/?tls-chain=cert.pem&tls-key=key.pem
+# MC_PEER_AUTH - what to do with calls to the peer port that do not prove they
+#   come from one of the peers in the network config: off, log or enforce
+#   default log
 # MC_ADMIN_LISTEN_URI - grpc port for admin - use mc-admin-http-gw to interact.
 #   default insecure-mca://127.0.0.1:8001/
 # MC_NETWORK - path to network config file

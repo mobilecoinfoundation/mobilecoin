@@ -5,7 +5,7 @@
 use crate::{
     api::{
         AttestedApiService, BlockchainApiService, ClientApiService, ClientSessionTracking,
-        PeerApiService,
+        PeerApiService, PeerAuthenticator,
     },
     background_work_queue::BackgroundWorkQueue,
     byzantine_ledger::ByzantineLedger,
@@ -124,6 +124,8 @@ pub struct ConsensusService<
 
     consensus_msgs_from_network: BackgroundWorkQueue<IncomingConsensusMsg>,
     consensus_msg_verifier: Arc<ConsensusMsgVerifier>,
+    // Tells which of our peers a call to the peer port is from
+    peer_authenticator: Arc<PeerAuthenticator>,
 
     peer_manager: ConnectionManager<PeerConnection<E>>,
     // This mutex is required because ThreadedBroadcaster API cannot be used concurrently,
@@ -186,6 +188,19 @@ impl<
                 .chain(std::iter::once(local_node_id.clone())),
         ));
 
+        // Peer requests authenticator. Our peers are all the nodes whose message
+        // signing key we have been configured with.
+        log::info!(logger, "Peer authentication: {}", config.peer_auth);
+        let peer_authenticator = Arc::new(PeerAuthenticator::new(
+            config.peer_auth,
+            config.chain_id.clone(),
+            config.peer_responder_id.clone(),
+            network.peer_node_ids().into_values(),
+            config.peer_auth_max_clock_skew,
+            time_provider.clone(),
+            logger.clone(),
+        ));
+
         // Peers
         let peers: Vec<PeerConnection<E>> = network
             .broadcast_peers()
@@ -246,6 +261,7 @@ impl<
 
             consensus_msgs_from_network,
             consensus_msg_verifier,
+            peer_authenticator,
 
             peer_manager,
             broadcaster,
@@ -448,8 +464,8 @@ impl<
             self.config.peer_listen_uri.addr(),
         );
 
-        // Peers currently do not support request authentication.
-        let peer_authenticator = Arc::new(AnonymousAuthenticator);
+        let peer_authenticator: Arc<dyn Authenticator + Sync + Send> =
+            self.peer_authenticator.clone();
 
         // Initialize services.
         let enclave = Arc::new(self.enclave.clone());
@@ -485,6 +501,7 @@ impl<
             get_highest_scp_message_fn,
             self.peer_manager.responder_ids(),
             self.consensus_msg_verifier.clone(),
+            self.peer_authenticator.clone(),
             self.logger.clone(),
         ));
 
@@ -786,6 +803,8 @@ impl<
                     "scp_debug_dump": config.scp_debug_dump,
                     "client_auth_token_enabled": config.client_auth_token_secret.map(|_| true).unwrap_or(false),
                     "client_auth_token_max_lifetime": config.client_auth_token_max_lifetime.as_secs(),
+                    "peer_auth": config.peer_auth.to_string(),
+                    "peer_auth_max_clock_skew": config.peer_auth_max_clock_skew.as_secs(),
                 },
                 "network": network,
                 "status": {

@@ -200,8 +200,6 @@ impl PeerAuthMetrics {
         }
     }
 
-    // Nothing uses the peer authenticator yet, and it is the only user of this.
-    #[allow(dead_code)]
     pub fn new_and_registered() -> Self {
         let metrics = Self::new();
         register(Box::new(metrics.clone()))

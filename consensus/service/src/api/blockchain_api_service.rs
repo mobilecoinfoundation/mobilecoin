@@ -428,4 +428,46 @@ mod tests {
             }
         }
     }
+
+    #[test_with_logger]
+    // On the peer port the service is given a peer authenticator. Calls without a
+    // valid peer authentication token are rejected only when it is enforcing.
+    fn test_peer_authenticator(logger: Logger) {
+        use crate::api::peer_authenticator::test_utils::{
+            call_option_with_token, peer_authenticator,
+        };
+        use assert_matches::assert_matches;
+        use mc_consensus_service_config::PeerAuthMode;
+        use mc_peers_test_utils::test_node_id_and_signer;
+
+        let (peer, peer_signer) = test_node_id_and_signer(2);
+        let get_client_server = |mode| {
+            let (authenticator, _metrics) = peer_authenticator(mode, [peer.clone()], &logger);
+            get_client_server(BlockchainApiService::new(
+                create_ledger(),
+                authenticator,
+                FeeMap::default(),
+                BlockVersion::MAX,
+                logger.clone(),
+            ))
+        };
+        let request = BlocksRequest::default();
+
+        let (client, _server) = get_client_server(PeerAuthMode::Enforce);
+        assert_matches!(
+            client.get_blocks(&request),
+            Err(GrpcError::RpcFailure(rpc_status))
+                if rpc_status.code() == RpcStatusCode::UNAUTHENTICATED
+                    && rpc_status.message().contains("No peer authentication token")
+        );
+        client
+            .get_blocks_opt(
+                &request,
+                call_option_with_token(&peer_signer, &peer.responder_id),
+            )
+            .unwrap();
+
+        let (client, _server) = get_client_server(PeerAuthMode::Log);
+        client.get_blocks(&request).unwrap();
+    }
 }
