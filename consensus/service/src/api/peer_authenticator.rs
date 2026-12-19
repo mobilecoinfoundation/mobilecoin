@@ -94,7 +94,7 @@ impl From<PeerAuthFailure> for RpcStatus {
 
 /// Tells which of our peers a call to the peer port is from, by the peer
 /// authentication token sent with it.
-pub struct PeerAuthenticator<TP: TimeProvider> {
+pub struct PeerAuthenticator {
     /// What to do with tokens.
     mode: PeerAuthMode,
 
@@ -111,8 +111,8 @@ pub struct PeerAuthenticator<TP: TimeProvider> {
     /// direction.
     max_clock_skew: Duration,
 
-    /// Tells our time.
-    time_provider: TP,
+    /// Tells our time, as a duration since the unix epoch, when it is known.
+    now: Box<dyn Fn() -> Option<Duration> + Send + Sync>,
 
     /// Counts the outcome of each check.
     metrics: PeerAuthMetrics,
@@ -121,7 +121,7 @@ pub struct PeerAuthenticator<TP: TimeProvider> {
     logger: Logger,
 }
 
-impl<TP: TimeProvider> PeerAuthenticator<TP> {
+impl PeerAuthenticator {
     /// Create a PeerAuthenticator.
     ///
     /// # Arguments
@@ -139,7 +139,7 @@ impl<TP: TimeProvider> PeerAuthenticator<TP> {
         local_responder_id: ResponderId,
         peers: impl IntoIterator<Item = NodeID>,
         max_clock_skew: Duration,
-        time_provider: TP,
+        time_provider: impl TimeProvider + 'static,
         logger: Logger,
     ) -> Self {
         let authenticator = Self {
@@ -151,7 +151,7 @@ impl<TP: TimeProvider> PeerAuthenticator<TP> {
                 .map(|node_id| (node_id.responder_id, node_id.public_key))
                 .collect(),
             max_clock_skew,
-            time_provider,
+            now: Box::new(move || time_provider.since_epoch().ok()),
             metrics: PEER_AUTH_METRICS.clone(),
             logger,
         };
@@ -266,10 +266,7 @@ impl<TP: TimeProvider> PeerAuthenticator<TP> {
         // Accepted disclosure: under `Enforce` this tells a caller that names one of
         // our peers that our clock cannot be read. It needs our system clock to be
         // set before 1970, which is not expected to happen.
-        let now = self
-            .time_provider
-            .since_epoch()
-            .map_err(|_| PeerAuthFailure::ClockUnavailable)?;
+        let now = (self.now)().ok_or(PeerAuthFailure::ClockUnavailable)?;
         token.verify(
             public_key,
             &self.chain_id,
@@ -298,7 +295,7 @@ impl<TP: TimeProvider> PeerAuthenticator<TP> {
 /// tokens. The user name of an authenticated call is the responder ID of the
 /// peer it is from, and [ANONYMOUS_USER] stands for a call that is not
 /// authenticated and is let through.
-impl<TP: TimeProvider> Authenticator for PeerAuthenticator<TP> {
+impl Authenticator for PeerAuthenticator {
     /// Peers do not authenticate with credentials, so this is a call without
     /// a token.
     fn authenticate(
@@ -359,10 +356,7 @@ mod tests {
 
     /// An authenticator for node 1 at time `NOW`, and the metrics it counts
     /// into.
-    fn authenticator(
-        mode: PeerAuthMode,
-        logger: &Logger,
-    ) -> (PeerAuthenticator<MockTimeProvider>, PeerAuthMetrics) {
+    fn authenticator(mode: PeerAuthMode, logger: &Logger) -> (PeerAuthenticator, PeerAuthMetrics) {
         let time_provider = MockTimeProvider::default();
         time_provider.set_cur_since_epoch(NOW);
         let metrics = PeerAuthMetrics::new();
