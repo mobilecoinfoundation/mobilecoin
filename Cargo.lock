@@ -6465,6 +6465,7 @@ dependencies = [
 name = "mc-peers"
 version = "7.3.0"
 dependencies = [
+ "base64 0.23.1",
  "crossbeam-channel",
  "displaydoc",
  "grpcio",
@@ -6477,6 +6478,7 @@ dependencies = [
  "mc-connection-test-utils",
  "mc-consensus-api",
  "mc-consensus-enclave-api",
+ "mc-consensus-enclave-mock",
  "mc-consensus-scp",
  "mc-crypto-digestible",
  "mc-crypto-keys",
