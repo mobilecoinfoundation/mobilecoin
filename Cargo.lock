@@ -3726,7 +3726,6 @@ dependencies = [
  "mc-util-repr-bytes",
  "mc-util-serial",
  "pem",
- "prost 0.11.9",
  "rand 0.10.3",
  "rand_core 0.10.1",
  "rand_hc",
@@ -3755,11 +3754,9 @@ dependencies = [
 name = "mc-attest-trusted"
 version = "7.3.0"
 dependencies = [
- "displaydoc",
  "mc-attest-core",
  "mc-sgx-compat",
  "mc-sgx-types",
- "prost 0.11.9",
 ]
 
 [[package]]

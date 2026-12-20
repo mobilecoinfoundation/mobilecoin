@@ -29,7 +29,7 @@ pub use crate::{
     ias::verify::{EpidPseudonym, VerificationReportData},
     nonce::{IasNonce, Nonce},
     quote::{Quote, QuoteSignType},
-    seal::{IntelSealed, IntelSealingError, ParseSealedError, Sealed},
+    seal::{IntelSealed, IntelSealingError, ParseSealedError},
     sigrl::SigRL,
     types::{
         basename::Basename, epid_group_id::EpidGroupId, key_id::KeyId, mac::Mac,

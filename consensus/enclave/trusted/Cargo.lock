@@ -1184,7 +1184,6 @@ dependencies = [
  "mc-util-build-sgx",
  "mc-util-encodings",
  "mc-util-repr-bytes",
- "prost",
  "rand_core",
  "rjson",
  "serde",
@@ -1211,11 +1210,9 @@ dependencies = [
 name = "mc-attest-trusted"
 version = "7.3.0"
 dependencies = [
- "displaydoc",
  "mc-attest-core",
  "mc-sgx-compat",
  "mc-sgx-types",
- "prost",
 ]
 
 [[package]]

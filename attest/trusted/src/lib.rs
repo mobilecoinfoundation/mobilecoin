@@ -8,12 +8,7 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
-use displaydoc::Display;
-use mc_attest_core::{
-    IntelSealed, IntelSealingError, ParseSealedError, Report, ReportData, Sealed, SgxError,
-    SgxResult, TargetInfo,
-};
-use prost::Message;
+use mc_attest_core::{IntelSealed, IntelSealingError, Report, ReportData, SgxResult, TargetInfo};
 
 /// Methods on the `mc_attest_core::Report` object which are only usable inside
 /// a running SGX enclave.
@@ -39,26 +34,6 @@ impl EnclaveReport for Report {
     fn verify(&self) -> SgxResult<()> {
         Ok(mc_sgx_compat::verify_report(self.as_ref())?)
     }
-}
-
-/// High level API for sealing and unsealing objects based on Sealed trait and
-/// sealed blob.
-///
-/// Seal a Sealed::Source object and return a Sealed
-pub fn seal<S: Sealed>(obj: &S::Source) -> Result<S, S::Error> {
-    let mut buf = Vec::new();
-    obj.encode(&mut buf)
-        .expect("encoding to an unbounded buffer should not fail");
-    let mac_txt = S::compute_mac_txt(obj);
-    let blob = IntelSealed::seal_raw(&buf[..], mac_txt.as_ref())
-        .map_err(error_conversion_helper::<S::Error>)?;
-    S::validate_mac_txt(blob)
-}
-
-/// Unseal a Sealed object and return a Sealed::Source
-pub fn unseal<S: Sealed>(obj: &S) -> Result<S::Source, UnsealingError> {
-    let (encoded, _) = <S as AsRef<IntelSealed>>::as_ref(obj).unseal_raw()?;
-    Ok(S::Source::decode(&encoded[..])?)
 }
 
 /// Blob sealing and unsealing API
@@ -92,38 +67,6 @@ impl SealAlgo for IntelSealed {
     }
 }
 
-// allow conversion to a user defined type (Sealed::Error) that is general
-// enough to hold SgxError and ParseSealedError
-fn error_conversion_helper<T: From<SgxError> + From<ParseSealedError>>(
-    src: IntelSealingError,
-) -> T {
-    match src {
-        IntelSealingError::Sgx(e) => T::from(e),
-        IntelSealingError::SealFormat(e) => T::from(e),
-    }
-}
-
-/// Represents an error that can occur during unsealing
-#[derive(Clone, Debug, Display, Eq, PartialEq)]
-pub enum UnsealingError {
-    /// SGX error: {0}
-    SgxError(SgxError),
-    /// Prost decode error: {0}
-    Decode(prost::DecodeError),
-}
-
-impl From<prost::DecodeError> for UnsealingError {
-    fn from(src: prost::DecodeError) -> Self {
-        Self::Decode(src)
-    }
-}
-
-impl From<SgxError> for UnsealingError {
-    fn from(src: SgxError) -> Self {
-        Self::SgxError(src)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,12 +76,20 @@ mod tests {
         let (a, b) = result.unseal_raw().unwrap();
         assert_eq!(&a[..], plaintext);
         assert_eq!(&b[..], mac_txt);
+
+        // The blob also round trips through its bytes
+        let reparsed = IntelSealed::try_from(result.as_ref()).unwrap();
+        let (a, b) = reparsed.unseal_raw().unwrap();
+        assert_eq!(&a[..], plaintext);
+        assert_eq!(&b[..], mac_txt);
     }
 
     #[test]
     fn sealing_round_trip_tests() {
         sealing_round_trip(b"foo", b"bar");
         sealing_round_trip(b"baz", &[]);
+        sealing_round_trip(&[], b"bar");
+        sealing_round_trip(&[7u8; 1000], b"bar");
     }
 
     #[test]

@@ -39,7 +39,6 @@ digest = { workspace = true }
 displaydoc = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 hex_fmt = { workspace = true }
-prost = { workspace = true }
 rand_core = { workspace = true }
 rjson = { workspace = true }
 serde = { workspace = true, features = ["alloc", "derive"] }

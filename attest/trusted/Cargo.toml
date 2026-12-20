@@ -11,6 +11,3 @@ rust-version = { workspace = true }
 mc-attest-core = { workspace = true }
 mc-sgx-compat = { workspace = true }
 mc-sgx-types = { workspace = true }
-
-displaydoc = { workspace = true }
-prost = { workspace = true, features = ["prost-derive"] }
