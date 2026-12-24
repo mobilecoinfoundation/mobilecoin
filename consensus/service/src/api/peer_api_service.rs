@@ -33,7 +33,6 @@ use mc_transaction_core::tx::TxHash;
 use mc_util_grpc::{
     rpc_internal_error, rpc_invalid_arg_error, rpc_logger, rpc_permissions_error, send_result,
 };
-use mc_util_serial::deserialize;
 use std::{str::FromStr, sync::Arc};
 
 // Callback method for returning the latest SCP message issued by the local
@@ -304,19 +303,14 @@ impl ConsensusPeerApi for PeerApiService {
                 }
             };
 
-            let consensus_msg: mc_peers::ConsensusMsg =
-                match deserialize(request.payload.as_slice()) {
-                    Ok(consensus_msg) => consensus_msg,
-                    Err(_) => {
-                        let result = Err(rpc_invalid_arg_error(
-                            "send_consensus_msg",
-                            "consensus_msg",
-                            logger,
-                        ));
-                        send_result(ctx, sink, result, logger);
-                        return;
-                    }
-                };
+            let consensus_msg = match mc_peers::ConsensusMsg::from_bytes(&request.payload) {
+                Ok(consensus_msg) => consensus_msg,
+                Err(err) => {
+                    let result = Err(rpc_invalid_arg_error("send_consensus_msg", err, logger));
+                    send_result(ctx, sink, result, logger);
+                    return;
+                }
+            };
 
             let result: Result<ConsensusMsgResponse, RpcStatus> = match self
                 .handle_consensus_msg(consensus_msg, from_responder_id)
@@ -357,13 +351,12 @@ impl ConsensusPeerApi for PeerApiService {
     ) {
         let _timer = SVC_COUNTERS.req(&ctx);
         mc_common::logger::scoped_global_logger(&rpc_logger(&ctx, &self.logger), |logger| {
-            let payload = if let Some(latest_msg) = (self.fetch_latest_msg_fn)() {
-                mc_util_serial::serialize(&latest_msg).expect("Failed serializing consensus msg")
-            } else {
-                Vec::new()
+            let result = match (self.fetch_latest_msg_fn)().map(|msg| msg.to_bytes()) {
+                Some(Ok(payload)) => Ok(GetLatestMsgResponse { payload }),
+                Some(Err(err)) => Err(rpc_internal_error("get_latest_msg", err, logger)),
+                None => Ok(GetLatestMsgResponse::default()),
             };
-            let response = GetLatestMsgResponse { payload };
-            send_result(ctx, sink, Ok(response), logger);
+            send_result(ctx, sink, result, logger);
         });
     }
 
@@ -419,6 +412,7 @@ impl ConsensusPeerApi for PeerApiService {
 mod tests {
     use super::*;
     use crate::{background_work_queue::BackgroundWorkQueueError, tx_manager::MockTxManager};
+    use assert_matches::assert_matches;
     use grpcio::{
         ChannelBuilder, Environment, Error::RpcFailure, RpcStatusCode, Server, ServerBuilder,
         ServerCredentials,
@@ -681,14 +675,21 @@ mod tests {
             payload: vec![240, 159, 146, 150], // UTF-8 "sparkle heart".
         };
 
-        match client.send_consensus_msg(&message) {
-            Ok(response) => panic!("Unexpected response: {response:?}"),
-            Err(RpcFailure(_rpc_status)) => {
-                // This is expected.
-                // TODO: check status code.
-            }
-            Err(e) => panic!("Unexpected error: {e:?}"),
-        }
+        assert_matches!(
+            client.send_consensus_msg(&message),
+            Err(RpcFailure(status)) if status.code() == RpcStatusCode::INVALID_ARGUMENT
+        );
+
+        // A message that is too large is not even decoded.
+        let message = ConsensusMsg {
+            from_responder_id: from.to_string(),
+            payload: vec![0; mc_peers::ConsensusMsg::MAX_ENCODED_SIZE + 1],
+        };
+        assert_matches!(
+            client.send_consensus_msg(&message),
+            Err(RpcFailure(status)) if status.code() == RpcStatusCode::INVALID_ARGUMENT
+                && status.message().contains("too large")
+        );
     }
 
     #[test_with_logger]

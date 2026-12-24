@@ -26,7 +26,7 @@ use mc_ledger_db::Ledger;
 use mc_ledger_sync::{LedgerSync, NetworkState, SCPNetworkState};
 use mc_peers::{
     Broadcast, ConsensusConnection, ConsensusMsg, ConsensusValue, Error as PeerError,
-    RetryableConsensusConnection, VerifiedConsensusMsg,
+    RetryableConsensusConnection, VerifiedConsensusMsg, MAX_TXS_PER_REQUEST,
 };
 use mc_transaction_core::tx::TxHash;
 use mc_util_metered_channel::Receiver;
@@ -700,7 +700,7 @@ impl<
             }
         };
 
-        for chunk in missing_hashes[..].chunks(100) {
+        for chunk in missing_hashes.chunks(MAX_TXS_PER_REQUEST) {
             match conn.fetch_txs(chunk, Fibonacci::from_millis(100).take(10)) {
                 Ok(tx_contexts) => {
                     if tx_contexts.len() != chunk.len() {

@@ -77,6 +77,7 @@ mc-transaction-core-test-utils = { workspace = true }
 mc-util-from-random = { workspace = true }
 mc-util-logger-macros = { workspace = true }
 
+assert_matches = { workspace = true }
 mockall = { workspace = true }
 rand_core = { workspace = true }
 rand_hc = { workspace = true }
