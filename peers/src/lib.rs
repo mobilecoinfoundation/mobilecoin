@@ -16,7 +16,7 @@ mod traits;
 
 pub use crate::{
     broadcast::{Broadcast, MockBroadcast},
-    connection::PeerConnection,
+    connection::{PeerConnection, MAX_TXS_PER_REQUEST},
     consensus_msg::{
         ConsensusMsg, ConsensusMsgError, ConsensusValue, TxProposeAAD, VerifiedConsensusMsg,
     },

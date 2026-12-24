@@ -39,5 +39,7 @@ serde = { workspace = true, features = ["alloc", "derive"] }
 mc-connection-test-utils = { workspace = true }
 mc-peers-test-utils = { workspace = true }
 
+assert_matches = { workspace = true }
 rand = { workspace = true }
 rand_hc = { workspace = true }
+static_assertions = { workspace = true }

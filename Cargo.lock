@@ -4291,6 +4291,7 @@ dependencies = [
 name = "mc-consensus-service"
 version = "7.3.0"
 dependencies = [
+ "assert_matches",
  "base64 0.23.1",
  "chrono",
  "clap 4.6.7",
@@ -6465,6 +6466,7 @@ dependencies = [
 name = "mc-peers"
 version = "7.3.0"
 dependencies = [
+ "assert_matches",
  "crossbeam-channel",
  "displaydoc",
  "grpcio",
@@ -6491,6 +6493,7 @@ dependencies = [
  "rand_hc",
  "retry",
  "serde",
+ "static_assertions",
 ]
 
 [[package]]

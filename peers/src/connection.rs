@@ -8,7 +8,7 @@ use crate::{
     traits::ConsensusConnection,
 };
 use core::fmt::{Display, Formatter, Result as FmtResult};
-use grpcio::{ChannelBuilder, Environment, Error as GrpcError};
+use grpcio::{ChannelBuilder, Environment, Error as GrpcError, ResourceQuota};
 use mc_attest_api::attest::AttestedApiClient;
 use mc_attest_core::EvidenceKind;
 use mc_attest_enclave_api::PeerSession;
@@ -33,7 +33,6 @@ use mc_consensus_api::{
 use mc_consensus_enclave_api::{ConsensusEnclave, TxContext, WellFormedEncryptedTx};
 use mc_transaction_core::tx::TxHash;
 use mc_util_grpc::ConnectionUriGrpcioChannel;
-use mc_util_serial::{deserialize, serialize};
 use mc_util_uri::{ConnectionUri, ConsensusPeerUri as PeerUri};
 use std::{
     cmp::Ordering,
@@ -42,6 +41,25 @@ use std::{
     result::Result as StdResult,
     sync::Arc,
 };
+
+/// The largest number of transactions to request from a peer at a time.
+pub const MAX_TXS_PER_REQUEST: usize = 10;
+
+/// The largest response to accept from a peer, in bytes.
+///
+/// A malicious peer can answer any request with as much data as we accept. The
+/// largest legitimate response holds `MAX_TXS_PER_REQUEST` transactions. Nodes
+/// accept transactions in messages of up to 4 MiB, the default limit of a gRPC
+/// server.
+const MAX_RESPONSE_SIZE: usize = 64 * 1024 * 1024;
+const _: () = assert!(MAX_TXS_PER_REQUEST * 4 * 1024 * 1024 < MAX_RESPONSE_SIZE);
+
+/// The memory gRPC may use for a connection to a peer, in bytes.
+///
+/// gRPC compares a response with `MAX_RESPONSE_SIZE` only once it has received
+/// all of it, so that limit alone does not bound the memory a peer can make us
+/// use.
+const CONNECTION_MEMORY_QUOTA: usize = 2 * MAX_RESPONSE_SIZE;
 
 /// This is a PeerConnection implementation which ensures transparent
 /// attestation between the local and remote enclaves.
@@ -89,8 +107,9 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> PeerConnection<Enclave> {
         let logger = logger.new(o!("mc.peers.addr" => host_port));
 
         let ch = ChannelBuilder::default_channel_builder(env)
-            .max_receive_message_len(i32::MAX)
+            .max_receive_message_len(MAX_RESPONSE_SIZE as i32)
             .max_send_message_len(i32::MAX)
+            .set_resource_quota(ResourceQuota::new(None).resize_memory(CONNECTION_MEMORY_QUOTA))
             .connect_to_uri(&uri, &logger);
 
         let attested_api_client = AttestedApiClient::new(ch.clone());
@@ -274,7 +293,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
     fn send_consensus_msg(&mut self, msg: &ConsensusMsg) -> Result<ConsensusMsgResponse> {
         let grpc_msg = GrpcConsensusMsg {
             from_responder_id: self.local_node_id.responder_id.to_string(),
-            payload: serialize(&msg)?,
+            payload: msg.to_bytes()?,
         };
 
         let response = self.log_attested_call("send_consensus_msg", |this| {
@@ -347,9 +366,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
         if response.payload.is_empty() {
             Ok(None)
         } else {
-            let msg = deserialize::<ConsensusMsg>(response.payload.as_slice())?;
-
-            Ok(Some(msg))
+            Ok(Some(ConsensusMsg::from_bytes(&response.payload)?))
         }
     }
 }

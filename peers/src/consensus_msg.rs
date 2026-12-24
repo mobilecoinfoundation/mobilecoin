@@ -40,7 +40,11 @@ impl From<TxHash> for ConsensusValue {
 /// A consensus message holds the data that is exchanged by consensus service
 /// nodes as part of the process of reaching agreement on the contents of the
 /// next block.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Digestible)]
+///
+/// This type does not implement `Deserialize`. Peers may be malicious, so
+/// [ConsensusMsg::from_bytes], which limits the size, is the only way to decode
+/// one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Digestible)]
 pub struct ConsensusMsg {
     /// An SCP message, used to reach agreement on the set of values the next
     /// block will contain.
@@ -53,8 +57,17 @@ pub struct ConsensusMsg {
     pub signature: Ed25519Signature,
 }
 
+/// What [ConsensusMsg::from_bytes] decodes. It has the same fields as
+/// [ConsensusMsg], which does not implement `Deserialize` itself.
+#[derive(Deserialize)]
+struct EncodedConsensusMsg {
+    scp_msg: Msg<ConsensusValue>,
+    prev_block_id: BlockID,
+    signature: Ed25519Signature,
+}
+
 /// A consensus message that has passed signature validation.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct VerifiedConsensusMsg {
     inner: ConsensusMsg,
 }
@@ -109,6 +122,9 @@ pub enum ConsensusMsgError {
     /// Serialization
     Serialization,
 
+    /// Message is too large: {0} bytes
+    TooLarge(usize),
+
     /// Key error: {0}
     KeyError(KeyError),
 
@@ -128,6 +144,12 @@ impl From<mc_util_serial::encode::Error> for ConsensusMsgError {
     }
 }
 
+impl From<mc_util_serial::decode::Error> for ConsensusMsgError {
+    fn from(_src: mc_util_serial::decode::Error) -> Self {
+        ConsensusMsgError::Serialization
+    }
+}
+
 impl From<KeyError> for ConsensusMsgError {
     fn from(src: KeyError) -> Self {
         ConsensusMsgError::KeyError(src)
@@ -141,6 +163,42 @@ impl From<SignatureError> for ConsensusMsgError {
 }
 
 impl ConsensusMsg {
+    /// The largest encoded message that is sent or accepted, in bytes.
+    ///
+    /// In a network of 30 nodes that each nominate 100 different transactions,
+    /// the largest message is about 0.9 MB. A `MintTx` takes up to 1.7 KB, so
+    /// this leaves room for several hundred of those.
+    pub const MAX_ENCODED_SIZE: usize = 2 * 1024 * 1024;
+
+    /// Encodes the message for sending it to a peer.
+    pub fn to_bytes(&self) -> StdResult<Vec<u8>, ConsensusMsgError> {
+        let bytes = mc_util_serial::serialize(self)?;
+        Self::check_encoded_size(&bytes)?;
+        Ok(bytes)
+    }
+
+    /// Decodes a message received from a peer.
+    pub fn from_bytes(bytes: &[u8]) -> StdResult<Self, ConsensusMsgError> {
+        Self::check_encoded_size(bytes)?;
+        let EncodedConsensusMsg {
+            scp_msg,
+            prev_block_id,
+            signature,
+        } = mc_util_serial::deserialize(bytes)?;
+        Ok(Self {
+            scp_msg,
+            prev_block_id,
+            signature,
+        })
+    }
+
+    fn check_encoded_size(bytes: &[u8]) -> StdResult<(), ConsensusMsgError> {
+        if bytes.len() > Self::MAX_ENCODED_SIZE {
+            return Err(ConsensusMsgError::TooLarge(bytes.len()));
+        }
+        Ok(())
+    }
+
     pub fn from_scp_msg(
         ledger: &impl Ledger,
         scp_msg: Msg<ConsensusValue>,
@@ -201,6 +259,7 @@ impl ConsensusMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assert_matches::assert_matches;
     use mc_consensus_scp::{ballot::Ballot, msg::*, QuorumSet, SlotIndex};
     use mc_ledger_db::test_utils::get_mock_ledger;
     use mc_peers_test_utils::test_node_id_and_signer;
@@ -285,9 +344,36 @@ mod tests {
         let s: Ed25519Signature = mc_util_serial::deserialize(&ser).unwrap();
         assert_eq!(msg.signature, s);
 
-        let serialized = mc_util_serial::serialize(&msg).unwrap();
-        let m: ConsensusMsg = mc_util_serial::deserialize(&serialized).unwrap();
+        let m = ConsensusMsg::from_bytes(&msg.to_bytes().unwrap()).unwrap();
         assert_eq!(msg, m);
+    }
+
+    // Decoding must go through `from_bytes`, which limits the size.
+    static_assertions::assert_not_impl_any!(ConsensusMsg: serde::de::DeserializeOwned);
+
+    // A message above the size limit is refused before it is decoded.
+    #[test]
+    fn test_from_bytes_limits_size() {
+        let mut bytes = vec![0; ConsensusMsg::MAX_ENCODED_SIZE];
+        assert_matches!(
+            ConsensusMsg::from_bytes(&bytes),
+            Err(ConsensusMsgError::Serialization)
+        );
+
+        bytes.push(0);
+        assert_matches!(
+            ConsensusMsg::from_bytes(&bytes),
+            Err(ConsensusMsgError::TooLarge(size)) if size == bytes.len()
+        );
+    }
+
+    // A message above the size limit cannot be encoded for sending.
+    #[test]
+    fn test_to_bytes_limits_size() {
+        let mut msg = create_msg_node_a();
+        msg.scp_msg.sender_id.responder_id =
+            ResponderId("a".repeat(ConsensusMsg::MAX_ENCODED_SIZE));
+        assert_matches!(msg.to_bytes(), Err(ConsensusMsgError::TooLarge(_)));
     }
 
     // VerifiedConsensusMsg cannot be created with invalid data.

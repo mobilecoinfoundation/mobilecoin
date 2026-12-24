@@ -10,8 +10,8 @@ use mc_consensus_api::ConversionError;
 use mc_consensus_enclave_api::Error as EnclaveError;
 use mc_transaction_core::tx::TxHash;
 use mc_util_serial::{
-    decode::Error as RmpDecodeError, encode::Error as RmpEncodeError,
-    DecodeError as ProstDecodeError, EncodeError as ProstEncodeError,
+    encode::Error as RmpEncodeError, DecodeError as ProstDecodeError,
+    EncodeError as ProstEncodeError,
 };
 use retry::Error as RetryError;
 use std::{array::TryFromSliceError, result::Result as StdResult};
@@ -94,12 +94,6 @@ impl From<ProstEncodeError> for Error {
 impl From<RetryError<Self>> for Error {
     fn from(src: RetryError<Self>) -> Self {
         src.error
-    }
-}
-
-impl From<RmpDecodeError> for Error {
-    fn from(_src: RmpDecodeError) -> Self {
-        Error::Serialization
     }
 }
 
