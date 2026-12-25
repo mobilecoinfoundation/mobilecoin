@@ -24,7 +24,7 @@ use mc_consensus_api::{
 use mc_transaction_core::tx::TX_HASH_LEN;
 use prost::{
     bytes::{Buf, Bytes},
-    Message,
+    Message, Oneof,
 };
 
 /// The largest response to accept about blocks, in bytes. Nodes return at most
@@ -77,20 +77,27 @@ fn decode_blockchain_response<M: Message + Default>(reader: impl Buf) -> Result<
 /// The encoding of a [GetTxsResponse], with the list of hashes left encoded.
 #[derive(Message)]
 struct EncodedGetTxsResponse {
-    #[prost(message, optional, tag = "1")]
-    success: Option<attest::Message>,
-    #[prost(bytes = "bytes", optional, tag = "2")]
-    tx_hashes_not_in_cache: Option<Bytes>,
+    #[prost(oneof = "EncodedPayload", tags = "1, 2")]
+    payload: Option<EncodedPayload>,
+}
+
+#[derive(Oneof)]
+enum EncodedPayload {
+    #[prost(message, tag = "1")]
+    Success(attest::Message),
+    #[prost(bytes = "bytes", tag = "2")]
+    TxHashesNotInCache(Bytes),
 }
 
 fn decode_get_txs_response(reader: impl Buf) -> Result<GetTxsResponse> {
-    let response = EncodedGetTxsResponse::decode(reader)?;
-    let payload = if let Some(tx_hashes) = response.tx_hashes_not_in_cache {
-        check_size(tx_hashes.len(), MAX_TX_HASHES_SIZE)?;
-        let tx_hashes = TxHashesNotInCache::decode(tx_hashes)?;
-        Some(Payload::TxHashesNotInCache(tx_hashes))
-    } else {
-        response.success.map(Payload::Success)
+    let payload = match EncodedGetTxsResponse::decode(reader)?.payload {
+        Some(EncodedPayload::Success(message)) => Some(Payload::Success(message)),
+        Some(EncodedPayload::TxHashesNotInCache(tx_hashes)) => {
+            check_size(tx_hashes.len(), MAX_TX_HASHES_SIZE)?;
+            let tx_hashes = TxHashesNotInCache::decode(tx_hashes)?;
+            Some(Payload::TxHashesNotInCache(tx_hashes))
+        }
+        None => None,
     };
     Ok(GetTxsResponse { payload })
 }
@@ -175,5 +182,24 @@ mod tests {
 
         let bytes = not_in_cache(vec![vec![]; MAX_TX_HASHES_SIZE]).encode_to_vec();
         assert_matches!(decode_get_txs_response(&bytes[..]), Err(Error::Codec(_)));
+    }
+
+    #[test]
+    fn test_decode_get_txs_response_keeps_last_payload() {
+        let not_in_cache = GetTxsResponse {
+            payload: Some(Payload::TxHashesNotInCache(TxHashesNotInCache {
+                tx_hashes: vec![vec![1; TX_HASH_LEN]],
+            })),
+        };
+        let success = GetTxsResponse {
+            payload: Some(Payload::Success(attest::Message {
+                data: vec![2; 10],
+                ..Default::default()
+            })),
+        };
+        for (first, last) in [(&not_in_cache, &success), (&success, &not_in_cache)] {
+            let bytes = [first.encode_to_vec(), last.encode_to_vec()].concat();
+            assert_eq!(&decode_get_txs_response(&bytes[..]).unwrap(), last);
+        }
     }
 }
