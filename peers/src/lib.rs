@@ -9,6 +9,7 @@ mod broadcast;
 mod connection;
 mod consensus_msg;
 mod error;
+mod limited_methods;
 mod sync;
 mod threaded_broadcaster;
 mod threaded_broadcaster_retry;

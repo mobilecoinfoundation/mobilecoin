@@ -5,6 +5,7 @@
 use crate::{
     consensus_msg::{ConsensusMsg, TxProposeAAD},
     error::{Error, PeerAttestationError, Result},
+    limited_methods::{get_blocks, get_last_block_info, get_txs},
     traits::ConsensusConnection,
 };
 use core::fmt::{Display, Formatter, Result as FmtResult};
@@ -231,7 +232,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         };
 
         self.log_attested_call("fetch_blocks", |this| {
-            this.blockchain_api_client.get_blocks(&request)
+            get_blocks(&this.blockchain_api_client, &request)
         })?
         .blocks
         .iter()
@@ -249,7 +250,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         };
 
         let default_block = blockchain::BlockId::default();
-        self.attested_call(|this| this.blockchain_api_client.get_blocks(&request))?
+        self.attested_call(|this| get_blocks(&this.blockchain_api_client, &request))?
             .blocks
             .iter()
             .map(|proto_block| {
@@ -264,7 +265,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
 
         Ok(self
             .log_attested_call("fetch_block_height", |this| {
-                this.blockchain_api_client.get_last_block_info(&())
+                get_last_block_info(&this.blockchain_api_client)
             })?
             .index)
     }
@@ -273,7 +274,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> BlockchainConnection
         trace_time!(self.logger, "PeerConnection::fetch_block_info");
 
         let block_info = self.log_attested_call("fetch_block_info", |this| {
-            this.blockchain_api_client.get_last_block_info(&())
+            get_last_block_info(&this.blockchain_api_client)
         })?;
         Ok(block_info.into())
     }
@@ -340,7 +341,7 @@ impl<Enclave: ConsensusEnclave + Clone + Send + Sync> ConsensusConnection
         };
 
         let response = self.log_attested_call("get_txs", |this| {
-            this.consensus_api_client.get_txs(&request)
+            get_txs(&this.consensus_api_client, &request)
         })?;
         match response.payload {
             Some(Payload::TxHashesNotInCache(not_in_cache)) => {
