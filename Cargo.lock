@@ -6489,6 +6489,7 @@ dependencies = [
  "mc-util-serial",
  "mc-util-uri",
  "mockall",
+ "prost 0.11.9",
  "rand 0.10.3",
  "rand_hc",
  "retry",
